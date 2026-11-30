@@ -810,16 +810,22 @@ def erase_tracks(tracks, on_progress=None, proc_store=None, cancel_event=None):
 HEALTH_TRACK_STALL = 30     # seconds without output from a one-track read: it hangs
 
 
-def read_track_raw(track, tmp, proc_store=None):
+def read_track_raw(track, tmp, proc_store=None, home=False):
     """One `d64copy -s T -e T -r 0 -E always` read: no retries, so a weak sector shows as
     an error instead of being read on the third try. Returns (codes, data, stalled): one
     error code per sector (1 = OK, 0 = not read, else the controller's job result as in
     _job_error) or None when no image came back; data is the track's bytes or None.
     A whole-disk d64copy read hung on a damaged disk and left a 1541 dead until a power
     cycle (2026-11-30), while one-track reads of the same disk never did: a no-sync track
-    gives up in 5–7 s, and a hang after an error clears with a reset."""
+    gives up in 5–7 s, and a hang after an error clears with a reset.
+    home: seek track 18 and `I` after the reset, before reading. After a reset the DOS
+    learns the disk ID from the track the head is on; on a disk whose tracks 36–40 hold an
+    older format with another ID, a read of 36 left that ID learnt, and the next d64copy
+    failed with 29, DISK ID MISMATCH,18,00 (every other track 37–40, 2026-12-01)."""
     path = os.path.join(tmp, f"t{track:02}.d64")
     reset_and_settle()
+    if home:
+        recover_head(bump=False)
     rc = stream_cmd(["d64copy", "-s", str(track), "-e", str(track), "-r", "0", "-E", "always",
                      DRIVE, path], lambda t: None, proc_store, stall_after=HEALTH_TRACK_STALL)
     raw = _read_bytes(path) if os.path.exists(path) else b""
@@ -857,7 +863,7 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
             if cancel_event is not None and cancel_event.is_set():
                 res["cancelled"] = True
                 break
-            codes, tdata, stalled = read_track_raw(t, tmp, proc_store)
+            codes, tdata, stalled = read_track_raw(t, tmp, proc_store, home=t > 36)
             if cancel_event is not None and cancel_event.is_set():
                 res["cancelled"] = True
                 break
@@ -881,6 +887,8 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
         reset_and_settle()
         if max(res["tracks"], default=0) > 35:
             recover_head()
+    bam = data[_blk(18, 0) * 256:_blk(18, 0) * 256 + 256]
+    res["ext_bam"] = any(bam[0xC0:0xD4]) or any(bam[0xAC:0xC0])     # SpeedDOS or DolphinDOS style
     blocks = total if extra_tracks(res) in ("full", "partial") else sum(SECTORS_PER_TRACK[:35])
     res["image"] = bytes(data[:blocks * 256]) + bytes(errs[:blocks])
     return res
@@ -907,9 +915,13 @@ def _sector_problem(code):
 def describe_health(res):
     """(verdict, details): a one-line verdict and per-track lines for check_disk_health's
     result. A sector counts as bad when its code isn't 1, a track when no image came back.
-    Tracks 36–40 count only when they hold a format (extra_tracks)."""
+    Tracks 36–40 count only when they hold a format the disk uses (extra_tracks, and the
+    BAM's 40-track extension); a leftover older 40-track format is only mentioned."""
     extra = extra_tracks(res)
-    last = 40 if extra in ("full", "partial") else 35
+    # Tracks 36–40 readable, but the BAM has no 40-track extension: a 35-track format over an
+    # older 40-track one, which a 35-track format leaves in place (2026-12-01).
+    leftover = extra in ("full", "partial") and not res.get("ext_bam", True)
+    last = 40 if extra in ("full", "partial") and not leftover else 35
     bad, lines, unread = 0, [], []
     for t in range(1, last + 1):
         if t not in res["tracks"]:
@@ -931,7 +943,11 @@ def describe_health(res):
         elif hang:
             lines.append(f"Track {t:2}: all OK{hang}")
     done = len(res["tracks"])
-    shape = {"none": " (a 35-track disk)", "full": " (a 40-track disk)"}.get(extra, "")
+    shape = " (a 35-track disk)" if extra == "none" or leftover else \
+        " (a 40-track disk)" if extra == "full" else ""
+    note = (" Tracks 36–40 still hold " + ("an older" if extra == "full" else "part of an older") +
+            " 40-track format that this disk's BAM doesn't use: harmless for the standard DOS; "
+            "Erase removes it.") if leftover else ""
     if res["cancelled"]:
         verdict = f"Cancelled after {done} tracks: {bad} bad sectors so far."
     elif res["lost"]:
@@ -939,7 +955,8 @@ def describe_health(res):
                    f"on again. {bad} bad sectors on the {done} tracks read.")
     elif not bad and not unread:
         verdict = (f"Healthy: all {sum(SECTORS_PER_TRACK[:last])} sectors read on the first try{shape}"
-                   + (f"; the read hung {len(res['stalls'])} time(s) and recovered." if res["stalls"] else "."))
+                   + (f"; the read hung {len(res['stalls'])} time(s) and recovered." if res["stalls"] else ".")
+                   + note)
     else:
         main = [t for t, c in res["tracks"].items() if t <= 35 and (c is None or any(x != 1 for x in c))]
         if extra == "partial" and not main:
@@ -954,7 +971,7 @@ def describe_health(res):
             verdict = (f"{bad} bad sector{'s' if bad != 1 else ''}"
                        + (f" and {len(unread)} unreadable track{'s' if len(unread) != 1 else ''}" if unread else "")
                        + f" on {len(bad_tracks)} track{'s' if len(bad_tracks) != 1 else ''}"
-                       + f" ({_track_ranges(bad_tracks)}). Don't trust this disk with data.")
+                       + f" ({_track_ranges(bad_tracks)}). Don't trust this disk with data." + note)
     return verdict, lines
 
 

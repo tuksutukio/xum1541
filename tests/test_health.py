@@ -30,20 +30,26 @@ class Engine(FakeTools):
         self.assertEqual(len(reads), 40)
         self.assertTrue(all(" -r 0 -E always " in c for c in reads))
         self.assertIn("d64copy -s 7 -e 7 -r 0 -E always 8", reads[6])
-        # A reset before every track read.
+        # A reset before every track read; beyond 36 also the head to 18 and `I` (the ID
+        # the drive learns after a reset comes from the track the head is on).
         calls = self.calls()
         for i, c in enumerate(calls):
             if c.startswith("d64copy"):
-                self.assertEqual(calls[i - 1], "cbmctrl reset")
+                t = int(c.split()[2])
+                if t <= 36:
+                    self.assertEqual(calls[i - 1], "cbmctrl reset")
+                else:
+                    before = calls[:i][::-1]
+                    self.assertLess(before.index("cbmctrl command 8 I"), before.index("cbmctrl reset"))
         self.assertEqual(res["image"][:174848], _bytes(self.image))
         self.assertEqual(len(res["image"]), 175531)        # 35 tracks: 36–40 hold nothing
         # Reading beyond 35 left the head out there: it ends with the head recovered.
         self.assertEqual(self.commands()[-1], "I")
-        self.assertGreater(self.calls().index("cbmctrl command 8 I"),
+        self.assertGreater(len(self.calls()) - 1 - self.calls()[::-1].index("cbmctrl command 8 I"),
                            max(i for i, c in enumerate(self.calls()) if c.startswith("d64copy")))
 
     def test_40_track_disk(self):
-        forty = self.write_file("forty.d64", make_d64(tracks=40, name="WORK"))
+        forty = self.write_file("forty.d64", make_d64(tracks=40, name="WORK", ext_bam="speed"))
         self.scenario(disk=forty, dos=True)
         res = d.check_disk_health()
         self.assertEqual(d.extra_tracks(res), "full")
@@ -51,6 +57,19 @@ class Engine(FakeTools):
                          "Healthy: all 768 sectors read on the first try (a 40-track disk).")
         self.assertEqual(res["image"][:196608], _bytes(forty))
         self.assertEqual(len(res["image"]), 197376)
+
+    def test_leftover_40_track_format(self):
+        # Tracks 36–40 read, but the BAM is a plain 35-track one: an older 40-track format
+        # left under a 35-track format (2026-12-01).
+        forty = self.write_file("forty.d64", make_d64(tracks=40, name="WORK"))
+        self.scenario(disk=forty, dos=True)
+        res = d.check_disk_health()
+        self.assertEqual(d.extra_tracks(res), "full")
+        self.assertFalse(res["ext_bam"])
+        self.assertEqual(d.describe_health(res)[0],
+                         "Healthy: all 683 sectors read on the first try (a 35-track disk). Tracks 36–40 "
+                         "still hold an older 40-track format that this disk's BAM doesn't use: harmless "
+                         "for the standard DOS; Erase removes it.")
 
     def test_bad_sectors_are_reported_per_track(self):
         self.scenario(disk=self.image, dos=True,
