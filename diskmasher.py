@@ -804,6 +804,135 @@ def erase_tracks(tracks, on_progress=None, proc_store=None, cancel_event=None):
     return True, "done"
 
 
+# --- Disk health check ---
+
+HEALTH_TRACK_STALL = 30     # seconds without output from a one-track read: it hangs
+
+
+def read_track_raw(track, tmp, proc_store=None):
+    """One `d64copy -s T -e T -r 0 -E always` read: no retries, so a weak sector shows as
+    an error instead of being read on the third try. Returns (codes, data, stalled): one
+    error code per sector (1 = OK, 0 = not read, else the controller's job result as in
+    _job_error) or None when no image came back; data is the track's bytes or None.
+    A whole-disk d64copy read hung on a damaged disk and left a 1541 dead until a power
+    cycle (2026-11-30), while one-track reads of the same disk never did: a no-sync track
+    gives up in 5–7 s, and a hang after an error clears with a reset."""
+    path = os.path.join(tmp, f"t{track:02}.d64")
+    reset_and_settle()
+    rc = stream_cmd(["d64copy", "-s", str(track), "-e", str(track), "-r", "0", "-E", "always",
+                     DRIVE, path], lambda t: None, proc_store, stall_after=HEALTH_TRACK_STALL)
+    raw = _read_bytes(path) if os.path.exists(path) else b""
+    if os.path.exists(path):
+        os.remove(path)
+    n, first = SECTORS_PER_TRACK[track - 1], _blk(track, 0)
+    if len(raw) not in (174848, 175531):
+        return None, None, rc == STALLED
+    data = raw[first * 256:(first + n) * 256]
+    if len(raw) == 175531:
+        codes = list(raw[174848 + first:174848 + first + n])
+    else:
+        codes = [1] * n     # no error table: d64copy leaves it out when nothing failed
+    return codes, data, rc == STALLED
+
+
+def check_disk_health(tracks=35, on_track=None, proc_store=None, cancel_event=None):
+    """Read every track once, one track at a time, without retries (read_track_raw).
+    on_track(track, codes, stalled) is called from this thread after each track. Returns
+    {"tracks": {t: codes or None}, "stalls": [t], "lost": None or the track after which
+    the drive stopped answering, "cancelled": bool, "image": bytes of a 35-track .d64 with
+    an error table, holding whatever was read}. After a hang it resets; if detect then
+    finds no drive, it stops (only a power cycle helps)."""
+    res = {"tracks": {}, "stalls": [], "lost": None, "cancelled": False}
+    total = sum(SECTORS_PER_TRACK[:35])
+    data, errs = bytearray(total * 256), bytearray(total)
+    log_event(f"--- disk health check on drive {DRIVE}, tracks 1–{tracks}")
+    with tempfile.TemporaryDirectory() as tmp:
+        for t in range(1, tracks + 1):
+            if cancel_event is not None and cancel_event.is_set():
+                res["cancelled"] = True
+                break
+            codes, tdata, stalled = read_track_raw(t, tmp, proc_store)
+            if cancel_event is not None and cancel_event.is_set():
+                res["cancelled"] = True
+                break
+            res["tracks"][t] = codes
+            if t <= 35 and codes is not None:
+                first, n = _blk(t, 0), SECTORS_PER_TRACK[t - 1]
+                data[first * 256:(first + n) * 256] = tdata
+                errs[first:first + n] = bytes(codes)
+            if stalled:
+                res["stalls"].append(t)
+            if on_track:
+                on_track(t, codes, stalled)
+            if stalled:
+                reset_and_settle()
+                det = _run_bounded(["cbmctrl", "detect"], 10)
+                if not det or det[0] != 0 or DRIVE not in dict(parse_detect(det[1])):
+                    res["lost"] = t
+                    log_event(f"--- health check: drive {DRIVE} gone after track {t}")
+                    break
+    if not res["cancelled"]:
+        reset_and_settle()
+    res["image"] = bytes(data) + bytes(errs)
+    return res
+
+
+def _sector_problem(code):
+    return "not read" if code == 0 else _job_error(code)
+
+
+def describe_health(res, tracks=35):
+    """(verdict, details): a one-line verdict and per-track lines for check_disk_health's
+    result. A sector counts as bad when its code isn't 1, a track when no image came back."""
+    bad, lines, unread = 0, [], []
+    for t in range(1, tracks + 1):
+        if t not in res["tracks"]:
+            continue
+        codes = res["tracks"][t]
+        hang = " (the read hung after this)" if t in res["stalls"] else ""
+        if codes is None:
+            unread.append(t)
+            lines.append(f"Track {t:2}: no answer{hang}")
+            continue
+        wrong = [(s, c) for s, c in enumerate(codes) if c != 1]
+        bad += len(wrong)
+        if wrong:
+            kinds = {}
+            for s, c in wrong:
+                kinds.setdefault(_sector_problem(c), []).append(str(s))
+            lines.append(f"Track {t:2}: " + "; ".join(
+                f"sector{'s' if len(v) > 1 else ''} {', '.join(v)}: {k}" for k, v in kinds.items()) + hang)
+        elif hang:
+            lines.append(f"Track {t:2}: all OK{hang}")
+    done = len(res["tracks"])
+    if res["cancelled"]:
+        verdict = f"Cancelled after {done} of {tracks} tracks: {bad} bad sectors so far."
+    elif res["lost"]:
+        verdict = (f"Drive {DRIVE} stopped answering after track {res['lost']}: switch it off and "
+                   f"on again. {bad} bad sectors on the {done} tracks read.")
+    elif not bad and not unread:
+        verdict = (f"Healthy: all {sum(SECTORS_PER_TRACK[:tracks])} sectors read on the first try"
+                   + (f" (the read hung {len(res['stalls'])} time(s) and recovered)." if res["stalls"] else "."))
+    else:
+        bad_tracks = sorted({t for t, c in res["tracks"].items() if c is None or any(x != 1 for x in c)})
+        verdict = (f"{bad} bad sector{'s' if bad != 1 else ''}"
+                   + (f" and {len(unread)} unreadable track{'s' if len(unread) != 1 else ''}" if unread else "")
+                   + f" on {len(bad_tracks)} track{'s' if len(bad_tracks) != 1 else ''}"
+                   + f" ({_track_ranges(bad_tracks)}). Don't trust this disk with data.")
+    return verdict, lines
+
+
+def _track_ranges(ts):
+    out, i = [], 0
+    while i < len(ts):
+        j = i
+        while j + 1 < len(ts) and ts[j + 1] == ts[j] + 1:
+            j += 1
+        out.append(f"{ts[i]}–{ts[j]}" if j > i else str(ts[i]))
+        i = j + 1
+    return ", ".join(out)
+
+
 # --- Directory editing (job queue, buffer 2) ---
 
 DIR_BACKUP_DIR = os.path.expanduser("~/Library/Application Support/Diskmasher/directory-backups")
@@ -1965,6 +2094,7 @@ class CbmDirPane(ttk.Frame):
     def _build(self):
         self._hdr = tk.StringVar(value=f"{DRIVE}:  (not refreshed)")
         self.disk_name = ""
+        self.disk_id = ""
         ttk.Label(self, textvariable=self._hdr, anchor="w",
                   padding=(6, 3)).pack(fill="x")
 
@@ -2000,6 +2130,7 @@ class CbmDirPane(ttk.Frame):
         disk_menu.add_command(label="FB-ify…",  command=lambda: self.event_generate("<<FBifyRequest>>"))
         disk_menu.add_command(label="Sort…",    command=lambda: self.event_generate("<<SortRequest>>"))
         disk_menu.add_command(label="Rebuild…", command=lambda: self.event_generate("<<RebuildRequest>>"))
+        disk_menu.add_command(label="Check health…", command=lambda: self.event_generate("<<HealthRequest>>"))
         disk_menu.add_separator()
         disk_menu.add_command(label="Erase…",   command=lambda: self.event_generate("<<EraseRequest>>"))
         disk_btn["menu"] = disk_menu
@@ -2067,6 +2198,7 @@ class CbmDirPane(ttk.Frame):
             return
         disk_name, disk_id, entries, blocks_free = parse_cbm_dir(raw)
         self.disk_name = disk_name     # last disk name read; the header text can say "refreshing…"
+        self.disk_id = disk_id.split()[0] if disk_id else ""   # the ID alone, without the DOS type
         self._hdr.set(f'{DRIVE}:  "{cbm_display(disk_name)}"  {cbm_display(disk_id)}')
         if blocks_free is not None:
             kb_free = blocks_free * 254 // 1024
@@ -2267,6 +2399,7 @@ class DiskMasher(tk.Tk):
         self.cbm_pane.bind("<<SortRequest>>",     self._when_free(self._sort_disk))
         self.cbm_pane.bind("<<RebuildRequest>>",  self._when_free(self._rebuild_disk))
         self.cbm_pane.bind("<<EraseRequest>>",    self._when_free(self._erase_disk))
+        self.cbm_pane.bind("<<HealthRequest>>",   self._when_free(self._health_disk))
         self.cbm_pane.bind("<<ReadImageRequest>>",   self._when_free(self._read_image_from_cbm))
         self.cbm_pane.bind("<<ReadToImageRequest>>", self._when_free(self._read_to_image))
         self.cbm_pane.bind("<<ScratchRequest>>",     self._when_free(self._scratch_files))
@@ -3698,6 +3831,170 @@ class DiskMasher(tk.Tk):
             self.after(0, done)
 
         self._start_op('Erasing', run)
+
+    def _health_disk(self):
+        """Disk → Check health…: read every sector once without retries, one track at a time
+        (check_disk_health), and report bad sectors per track. Optionally erase and format
+        first, which can bring back a disk whose format was damaged (2026-11-30: a disk with
+        tracks 19–35 unformatted came back with one bad sector per track, the rest a mark on
+        the surface; cleaning it cut 21 bad sectors to 6). Optionally saves what was read."""
+        dlg = tk.Toplevel(self)
+        dlg.title("Check disk health")
+        dlg.resizable(False, False)
+        dlg.transient(self)
+        dlg.grab_set()
+        _take_focus(dlg)
+
+        name = self.cbm_pane.disk_name.strip()
+        ttk.Label(dlg, padding=(14, 12, 14, 4), justify="left",
+                  text=f"Drive {DRIVE}" + (f', disk "{cbm_display(name)}"' if name else "") + ".\n"
+                       "Reads every sector once, one track at a time, without retries,\n"
+                       "so weak sectors show up. About 5 minutes; a damaged disk takes longer.").grid(
+            row=0, column=0, sticky="w")
+
+        fmt = tk.BooleanVar(value=False)
+        box = ttk.LabelFrame(dlg, text="Repair", padding=(8, 4))
+        box.grid(row=1, column=0, sticky="ew", padx=10, pady=4)
+        ttk.Checkbutton(box, variable=fmt, text="Erase and format first, then check",
+                        command=lambda: _sync()).grid(row=0, column=0, columnspan=4, sticky="w")
+        ttk.Label(box, foreground="gray", justify="left",
+                  text="Destroys everything on the disk. Can bring back a disk whose format\n"
+                       "was damaged; the check afterwards shows whether it worked.").grid(
+            row=1, column=0, columnspan=4, sticky="w", padx=(22, 0), pady=(0, 6))
+        ttk.Label(box, text="Name:").grid(row=2, column=0, sticky="e", padx=(22, 4))
+        safe_name = _format_safe(name.upper().encode("latin-1", "replace")) and name
+        name_var = tk.StringVar(value=safe_name or "DISKNAME")
+        name_entry = ttk.Entry(box, textvariable=name_var, width=18)
+        name_entry.grid(row=2, column=1, sticky="w")
+        ttk.Label(box, text="ID:").grid(row=2, column=2, sticky="e", padx=(12, 4))
+        did = self.cbm_pane.disk_id
+        id_var = tk.StringVar(value=did if len(did) == 2 and _format_safe(did.upper().encode()) else "01")
+        id_entry = ttk.Entry(box, textvariable=id_var, width=5)
+        id_entry.grid(row=2, column=3, sticky="w", pady=(0, 4))
+
+        save = tk.BooleanVar(value=False)
+        base = re.sub(r'[^a-zA-Z0-9_-]', '_', name or "disk").lower()
+        dest_dir = self.fs_pane.current_dir()
+        img_path = os.path.join(dest_dir, f"{base}_health.d64")
+        n = 2
+        while os.path.exists(img_path):
+            img_path = os.path.join(dest_dir, f"{base}_health-{n}.d64")
+            n += 1
+        sbox = ttk.LabelFrame(dlg, text="Rescue copy", padding=(8, 4))
+        sbox.grid(row=2, column=0, sticky="ew", padx=10, pady=4)
+        save_cb = ttk.Checkbutton(sbox, variable=save, text=f"Save what was read as {os.path.basename(img_path)}")
+        save_cb.grid(row=0, column=0, sticky="w")
+        ttk.Label(sbox, foreground="gray", justify="left",
+                  text="In the left pane's folder, with an error table marking the bad sectors.").grid(
+            row=1, column=0, sticky="w", padx=(22, 0))
+
+        def _sync():
+            st = "normal" if fmt.get() else "disabled"
+            name_entry.configure(state=st)
+            id_entry.configure(state=st)
+            # After a format the disk holds nothing worth saving.
+            save_cb.configure(state="disabled" if fmt.get() else "normal")
+        _sync()
+
+        def _go():
+            header = None
+            if fmt.get():
+                dname, dname_id = name_var.get().strip() or "DISKNAME", id_var.get().strip() or "01"
+                problem = format_header_problem(dname, dname_id)
+                if problem:
+                    messagebox.showerror("Check disk health", problem, parent=dlg)
+                    return
+                if not messagebox.askyesno("Check disk health",
+                        f"Erase and format drive {DRIVE}" + (f' ("{cbm_display(name)}")' if name else "") +
+                        f", then check it?\n\nEverything on the disk is lost.", icon="warning", parent=dlg):
+                    return
+                header = (dname, dname_id)
+            path = img_path if save.get() and not header else None
+            dlg.destroy()
+            self._run_health(header, path)
+
+        btns = ttk.Frame(dlg)
+        btns.grid(row=3, column=0, pady=(6, 10))
+        ttk.Button(btns, text="Check", command=_go).pack(side="left", padx=8)
+        ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side="left", padx=8)
+        dlg.wait_window()
+
+    def _run_health(self, header, image_path):
+        """The health check's worker, in a progress window. header: (name, ID) to erase and
+        format first, or None; image_path: where to save what was read, or None."""
+        prog, pbar, close_btn, _append, proc_store, cancel_event = self._make_progress_window(
+            f"Checking disk health on drive {DRIVE}")
+        say = lambda t: self.after(0, lambda t=t: _append(t))
+        self._set_status(f"Checking disk health on drive {DRIVE}…")
+        started = time.monotonic()
+
+        def track_line(t, codes, stalled):
+            if codes is None:
+                text = "no answer"
+            else:
+                bad = [f"{s}: {_sector_problem(c)}" for s, c in enumerate(codes) if c != 1]
+                text = "all OK" if not bad else "; ".join(bad)
+            say(f"Track {t:2}: {text}" + ("  (hung; reset)" if stalled else "") + "\n")
+            self.after(0, lambda: pbar.configure(value=t))
+
+        def run():
+            prep = None
+            if header:
+                say("Erasing tracks 1–40…\n")
+                ok, msg = erase_tracks(list(range(1, 41)), None, proc_store, cancel_event)
+                if not ok:
+                    prep = f"Erase failed: {msg}"
+                elif not cancel_event.is_set():
+                    say(f"Formatting as {header[0].upper()},{header[1].upper()}…\n")
+                    err = format_disk(header[0], header[1], proc_store, cancel_event)
+                    if err:
+                        prep = f"Format failed: {err}"
+            res = None
+            if not prep and not cancel_event.is_set():
+                self.after(0, lambda: (pbar.stop(), pbar.configure(mode="determinate", maximum=35, value=0)))
+                say("Reading every track once, without retries…\n")
+                res = check_disk_health(35, track_line, proc_store, cancel_event)
+                if image_path and res["tracks"] and not cancel_event.is_set():
+                    try:
+                        with open(image_path, "wb") as f:
+                            f.write(res["image"])
+                    except OSError as e:
+                        say(f"\nCouldn't save the image: {e}\n")
+
+            def done():
+                pbar.stop()
+                pbar.pack_forget()
+                mins = (time.monotonic() - started) / 60
+                if cancel_event.is_set():
+                    _append("\nCancelled." + (" The disk was being erased or formatted: format it before use."
+                                               if header else "") + "\n")
+                    prog.title("Health check cancelled")
+                    self._set_status("Health check cancelled.")
+                    prog._finish()
+                    return
+                if prep:
+                    _append(f"\n{prep}.\n")
+                    prog.title("Health check failed")
+                    self._set_status(prep + ".")
+                    prog._finish()
+                    self.cbm_pane.refresh()
+                    return
+                verdict, lines = describe_health(res)
+                _append(f"\n{verdict}\n")
+                if lines:
+                    _append("\n" + "\n".join(lines) + "\n")
+                if image_path and os.path.exists(image_path):
+                    _append(f"\nSaved what was read: {image_path}\n")
+                    self.fs_pane._load(os.path.basename(image_path))
+                _append(f"\n{'Erased, formatted and checked' if header else 'Checked'} in {mins:.1f} min.\n")
+                prog.title("Disk health: " + ("healthy" if verdict.startswith("Healthy") else "problems found"))
+                self._set_status(verdict)
+                prog._finish()
+                if not res["lost"]:
+                    self.cbm_pane.refresh()
+            self.after(0, done)
+
+        self._start_op("Checking disk health", run, local=bool(image_path))
 
     def _add_image_frame(self, dlg, row):
         """The 'Safety copy' section of the Sort and FB-ify dialogs: an optional full disk
