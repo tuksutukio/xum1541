@@ -3669,7 +3669,6 @@ class DiskMasher(tk.Tk):
         opt_frame.grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=4)
 
         ext_var      = tk.BooleanVar(value=False)
-        nobump_var   = tk.BooleanVar(value=False)
         clear_var    = tk.BooleanVar(value=False)
         verify_var   = tk.BooleanVar(value=False)
         original_var = tk.BooleanVar(value=False)
@@ -3677,7 +3676,11 @@ class DiskMasher(tk.Tk):
         progress_var = tk.BooleanVar(value=False)
 
         ttk.Checkbutton(opt_frame, text="40-track extended  (-x)",      variable=ext_var     ).grid(row=0, column=0, sticky="w", pady=2)
-        ttk.Checkbutton(opt_frame, text="No head bump       (-n)",       variable=nobump_var  ).grid(row=1, column=0, sticky="w", pady=2)
+        # No "No head bump (-n)" option (removed 2026-12-01): without the bump cbmforng takes
+        # wherever the head is for track 1. After a health check (head left on 18) a -n format
+        # stepped past the inner stop (metal-on-metal noise) and wrote tracks in the wrong
+        # places, while the old format stayed on the real track 18. Diskmasher's operations
+        # leave the head anywhere, so the bump is always needed.
         ttk.Checkbutton(opt_frame, text="Demagnetize first  (-c)",       variable=clear_var   ).grid(row=2, column=0, sticky="w", pady=2)
         ttk.Checkbutton(opt_frame, text="Verify after write (-v)",       variable=verify_var  ).grid(row=3, column=0, sticky="w", pady=2)
         ttk.Checkbutton(opt_frame, text="Original fill pattern (-o)",    variable=original_var).grid(row=4, column=0, sticky="w", pady=2)
@@ -3716,7 +3719,6 @@ class DiskMasher(tk.Tk):
             tool  = tool_var.get()
             cmd   = [tool]
             if ext_var.get():      cmd.append("-x")
-            if nobump_var.get():   cmd.append("-n")
             if clear_var.get():    cmd.append("-c")
             if verify_var.get():   cmd.append("-v")
             if original_var.get(): cmd.append("-o")

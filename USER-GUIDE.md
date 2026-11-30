@@ -199,7 +199,6 @@ A double-sided disk (1571) is refused: reading `.d71` images isn't supported yet
   the drive can store as typed.
 - **Options:**
   - **40-track extended (-x):** format tracks 36–40 too.
-  - **No head bump (-n):** skip the knock that moves the head to track 1 first.
   - **Demagnetize first (-c):** clear each track before formatting. Recommended for disks used elsewhere before.
     This works on the tracks being formatted only, so it doesn't remove an old 40-track format; use Erase for that.
   - **Verify after write (-v):** read back each track.

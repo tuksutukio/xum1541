@@ -172,7 +172,13 @@ cbmforng [OPTIONS] DRIVE NAME,ID
 ```
 
 - `-x, --extended` — format 40 tracks
-- `-n, --no-bump` — skip head bump on start
+- `-n, --no-bump` — skip head bump on start. **Only safe with the head known to be on track 1.** 2026-12-01 (1541,
+  Antti via Diskmasher's Format, `-n -c -o -s`): the health check before had left the head on track 18; the
+  format took 24 s instead of 15–17, with metal-on-metal rattling and dinging (head against the inner stop,
+  believed), and afterwards the real track 18 still held the old format (`CHECKED-OK,40` once the head was
+  re-calibrated, though the listing right after the format showed the new `DISKNAME,01`); tracks 24–30 then had
+  errors on their last sector. Reconstructed from the log; cbmforng's stepping wasn't checked. Diskmasher no
+  longer offers `-n`.
 - `-r, --retries N` — retry count on error
 - `-c, --clear` — demagnetize first (recommended for new/blank disks)
 - `-v, --verify` — verify each track after writing
