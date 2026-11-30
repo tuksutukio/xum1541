@@ -241,16 +241,23 @@ def d64copy(args, sc):
                 g.write(data)
             print("683 blocks copied.")
             return 0
-        if start == "36":
-            # The head stays on track 36; on this 35-track disk the DOS then answers 74
-            # until an `I` (CLAUDE.md "74,DRIVE NOT READY can be the head").
+        forty = os.path.getsize(sc["disk"]) == 196608
+        if start != "full" and int(start) >= 36 and not forty:
+            # The head stays out there; on this 35-track disk the DOS then answers 74
+            # until an `I` (CLAUDE.md "74,DRIVE NOT READY can be the head"). As on the real
+            # drive (2026-11-30), a 40-track image comes back with the track's first sector
+            # marked "no sync" (3) and the rest not read (0).
             open(os.path.join(STATE, "head74"), "w").close()
-            print("[Fatal] 21,READ ERROR,36,00\n0 blocks copied.")
+            errs = bytearray(768)
+            errs[sum(_SPT[:int(start) - 1])] = 3
+            with open(args[-1], "wb") as g:
+                g.write(bytes(196608) + bytes(errs))
+            print(f"[Fatal] 21,READ ERROR,{start},00\n0 blocks copied.")
             return 0
         _head_ok()
         with open(sc["disk"], "rb") as f, open(args[-1], "wb") as g:
             g.write(f.read())
-        print("19 blocks copied." if start == "18" else "683 blocks copied.")
+        print("19 blocks copied." if start == "18" else "768 blocks copied." if forty else "683 blocks copied.")
         return 0
     entry = entry or {}
     if entry.get("image"):

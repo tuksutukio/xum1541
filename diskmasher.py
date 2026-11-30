@@ -487,15 +487,16 @@ def write_image_to_disk(path, on_progress=None, proc_store=None, cancel_event=No
     return lines[-1] if lines else f"d64copy exit code {rc}"
 
 
-def format_disk(name, disk_id, proc_store=None, cancel_event=None):
-    """cbmforng (35 tracks) with this name and ID, as Write image's pre-format does.
-    Returns None or an error string."""
+def format_disk(name, disk_id, proc_store=None, cancel_event=None, tracks=35):
+    """cbmforng with this name and ID, as Write image's pre-format does; tracks=40 adds -x
+    (40 tracks, SpeedDOS-style extended BAM). Returns None or an error string."""
     reset_and_settle()
     if cancel_event is not None and cancel_event.is_set():
         return "cancelled"
     out = []
     try:
-        rc = stream_retrying(["cbmforng", "-r", "2", DRIVE, f"{name},{disk_id}"], out.append,
+        rc = stream_retrying(["cbmforng"] + (["-x"] if tracks == 40 else []) +
+                             ["-r", "2", DRIVE, f"{name},{disk_id}"], out.append,
                              proc_store, cancel_event)
     except OSError as e:
         return str(e)
@@ -825,25 +826,30 @@ def read_track_raw(track, tmp, proc_store=None):
     if os.path.exists(path):
         os.remove(path)
     n, first = SECTORS_PER_TRACK[track - 1], _blk(track, 0)
-    if len(raw) not in (174848, 175531):
+    blocks = {174848: 683, 175531: 683, 196608: 768, 197376: 768}.get(len(raw))
+    if blocks is None or first + n > blocks:
         return None, None, rc == STALLED
     data = raw[first * 256:(first + n) * 256]
-    if len(raw) == 175531:
-        codes = list(raw[174848 + first:174848 + first + n])
+    if len(raw) > blocks * 256:
+        codes = list(raw[blocks * 256 + first:blocks * 256 + first + n])
     else:
         codes = [1] * n     # no error table: d64copy leaves it out when nothing failed
     return codes, data, rc == STALLED
 
 
-def check_disk_health(tracks=35, on_track=None, proc_store=None, cancel_event=None):
+def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=None):
     """Read every track once, one track at a time, without retries (read_track_raw).
     on_track(track, codes, stalled) is called from this thread after each track. Returns
     {"tracks": {t: codes or None}, "stalls": [t], "lost": None or the track after which
-    the drive stopped answering, "cancelled": bool, "image": bytes of a 35-track .d64 with
-    an error table, holding whatever was read}. After a hang it resets; if detect then
-    finds no drive, it stops (only a power cycle helps)."""
+    the drive stopped answering, "cancelled": bool, "image": a .d64 with an error table
+    holding whatever was read (40 tracks when tracks 36–40 hold a format, else 35)}.
+    After a hang it resets; if detect then finds no drive, it stops (only a power cycle
+    helps). Tracks 36–40 are read too (about 30 s more): describe_health tells a 35-track
+    disk from a 40-track one or a decayed 40-track format by them. Reading beyond 35
+    leaves the head there, and a 35-track disk then answers 74 (CLAUDE.md), so it ends
+    with recover_head()."""
     res = {"tracks": {}, "stalls": [], "lost": None, "cancelled": False}
-    total = sum(SECTORS_PER_TRACK[:35])
+    total = sum(SECTORS_PER_TRACK[:40])
     data, errs = bytearray(total * 256), bytearray(total)
     log_event(f"--- disk health check on drive {DRIVE}, tracks 1–{tracks}")
     with tempfile.TemporaryDirectory() as tmp:
@@ -856,7 +862,7 @@ def check_disk_health(tracks=35, on_track=None, proc_store=None, cancel_event=No
                 res["cancelled"] = True
                 break
             res["tracks"][t] = codes
-            if t <= 35 and codes is not None:
+            if codes is not None:
                 first, n = _blk(t, 0), SECTORS_PER_TRACK[t - 1]
                 data[first * 256:(first + n) * 256] = tdata
                 errs[first:first + n] = bytes(codes)
@@ -871,21 +877,41 @@ def check_disk_health(tracks=35, on_track=None, proc_store=None, cancel_event=No
                     res["lost"] = t
                     log_event(f"--- health check: drive {DRIVE} gone after track {t}")
                     break
-    if not res["cancelled"]:
+    if not res["cancelled"] and not res["lost"]:
         reset_and_settle()
-    res["image"] = bytes(data) + bytes(errs)
+        if max(res["tracks"], default=0) > 35:
+            recover_head()
+    blocks = total if extra_tracks(res) in ("full", "partial") else sum(SECTORS_PER_TRACK[:35])
+    res["image"] = bytes(data[:blocks * 256]) + bytes(errs[:blocks])
     return res
+
+
+def extra_tracks(res):
+    """What tracks 36–40 hold, from check_disk_health's result: None (not read), "none"
+    (no sector read: a 35-track disk), "full" (every sector OK: a 40-track disk) or
+    "partial" (some read, some not: a 40-track format, decayed or damaged; a 35-track
+    format leaves an old one in place, and Erase removes it)."""
+    got = [res["tracks"][t] for t in range(36, 41) if t in res["tracks"]]
+    if not got:
+        return None
+    codes = [c for track in got if track for c in track]
+    if not any(c == 1 for c in codes):
+        return "none"
+    return "full" if len(got) == 5 and all(got) and all(c == 1 for c in codes) else "partial"
 
 
 def _sector_problem(code):
     return "not read" if code == 0 else _job_error(code)
 
 
-def describe_health(res, tracks=35):
+def describe_health(res):
     """(verdict, details): a one-line verdict and per-track lines for check_disk_health's
-    result. A sector counts as bad when its code isn't 1, a track when no image came back."""
+    result. A sector counts as bad when its code isn't 1, a track when no image came back.
+    Tracks 36–40 count only when they hold a format (extra_tracks)."""
+    extra = extra_tracks(res)
+    last = 40 if extra in ("full", "partial") else 35
     bad, lines, unread = 0, [], []
-    for t in range(1, tracks + 1):
+    for t in range(1, last + 1):
         if t not in res["tracks"]:
             continue
         codes = res["tracks"][t]
@@ -905,20 +931,30 @@ def describe_health(res, tracks=35):
         elif hang:
             lines.append(f"Track {t:2}: all OK{hang}")
     done = len(res["tracks"])
+    shape = {"none": " (a 35-track disk)", "full": " (a 40-track disk)"}.get(extra, "")
     if res["cancelled"]:
-        verdict = f"Cancelled after {done} of {tracks} tracks: {bad} bad sectors so far."
+        verdict = f"Cancelled after {done} tracks: {bad} bad sectors so far."
     elif res["lost"]:
         verdict = (f"Drive {DRIVE} stopped answering after track {res['lost']}: switch it off and "
                    f"on again. {bad} bad sectors on the {done} tracks read.")
     elif not bad and not unread:
-        verdict = (f"Healthy: all {sum(SECTORS_PER_TRACK[:tracks])} sectors read on the first try"
-                   + (f" (the read hung {len(res['stalls'])} time(s) and recovered)." if res["stalls"] else "."))
+        verdict = (f"Healthy: all {sum(SECTORS_PER_TRACK[:last])} sectors read on the first try{shape}"
+                   + (f"; the read hung {len(res['stalls'])} time(s) and recovered." if res["stalls"] else "."))
     else:
-        bad_tracks = sorted({t for t, c in res["tracks"].items() if c is None or any(x != 1 for x in c)})
-        verdict = (f"{bad} bad sector{'s' if bad != 1 else ''}"
-                   + (f" and {len(unread)} unreadable track{'s' if len(unread) != 1 else ''}" if unread else "")
-                   + f" on {len(bad_tracks)} track{'s' if len(bad_tracks) != 1 else ''}"
-                   + f" ({_track_ranges(bad_tracks)}). Don't trust this disk with data.")
+        main = [t for t, c in res["tracks"].items() if t <= 35 and (c is None or any(x != 1 for x in c))]
+        if extra == "partial" and not main:
+            n_ok = sum(1 for t in range(36, 41) for c in (res["tracks"].get(t) or []) if c == 1)
+            verdict = (f"Tracks 1–35 healthy: all 683 sectors read on the first try. Tracks 36–40 hold a "
+                       f"partly unreadable 40-track format ({n_ok} of 85 sectors read): fine for the "
+                       f"standard DOS, which never uses them; Erase removes it, and a 40-track format "
+                       f"renews it.")
+        else:
+            bad_tracks = sorted({t for t, c in res["tracks"].items() if t <= last and
+                                 (c is None or any(x != 1 for x in c))})
+            verdict = (f"{bad} bad sector{'s' if bad != 1 else ''}"
+                       + (f" and {len(unread)} unreadable track{'s' if len(unread) != 1 else ''}" if unread else "")
+                       + f" on {len(bad_tracks)} track{'s' if len(bad_tracks) != 1 else ''}"
+                       + f" ({_track_ranges(bad_tracks)}). Don't trust this disk with data.")
     return verdict, lines
 
 
@@ -3849,7 +3885,8 @@ class DiskMasher(tk.Tk):
         ttk.Label(dlg, padding=(14, 12, 14, 4), justify="left",
                   text=f"Drive {DRIVE}" + (f', disk "{cbm_display(name)}"' if name else "") + ".\n"
                        "Reads every sector once, one track at a time, without retries,\n"
-                       "so weak sectors show up. About 5 minutes; a damaged disk takes longer.").grid(
+                       "so weak sectors show up. Tracks 36–40 are read too, to tell a 35-track\n"
+                       "disk from a 40-track one. About 5 minutes; a damaged disk takes longer.").grid(
             row=0, column=0, sticky="w")
 
         fmt = tk.BooleanVar(value=False)
@@ -3871,6 +3908,9 @@ class DiskMasher(tk.Tk):
         id_var = tk.StringVar(value=did if len(did) == 2 and _format_safe(did.upper().encode()) else "01")
         id_entry = ttk.Entry(box, textvariable=id_var, width=5)
         id_entry.grid(row=2, column=3, sticky="w", pady=(0, 4))
+        forty = tk.BooleanVar(value=False)
+        forty_cb = ttk.Checkbutton(box, variable=forty, text="40 tracks (cbmforng -x)")
+        forty_cb.grid(row=3, column=0, columnspan=4, sticky="w", padx=(22, 0), pady=(0, 4))
 
         save = tk.BooleanVar(value=False)
         base = re.sub(r'[^a-zA-Z0-9_-]', '_', name or "disk").lower()
@@ -3892,6 +3932,7 @@ class DiskMasher(tk.Tk):
             st = "normal" if fmt.get() else "disabled"
             name_entry.configure(state=st)
             id_entry.configure(state=st)
+            forty_cb.configure(state=st)
             # After a format the disk holds nothing worth saving.
             save_cb.configure(state="disabled" if fmt.get() else "normal")
         _sync()
@@ -3908,7 +3949,7 @@ class DiskMasher(tk.Tk):
                         f"Erase and format drive {DRIVE}" + (f' ("{cbm_display(name)}")' if name else "") +
                         f", then check it?\n\nEverything on the disk is lost.", icon="warning", parent=dlg):
                     return
-                header = (dname, dname_id)
+                header = (dname, dname_id, 40 if forty.get() else 35)
             path = img_path if save.get() and not header else None
             dlg.destroy()
             self._run_health(header, path)
@@ -3921,7 +3962,8 @@ class DiskMasher(tk.Tk):
 
     def _run_health(self, header, image_path):
         """The health check's worker, in a progress window. header: (name, ID) to erase and
-        format first, or None; image_path: where to save what was read, or None."""
+        format first (name, ID, 35 or 40 tracks), or None; image_path: where to save what was
+        read, or None."""
         prog, pbar, close_btn, _append, proc_store, cancel_event = self._make_progress_window(
             f"Checking disk health on drive {DRIVE}")
         say = lambda t: self.after(0, lambda t=t: _append(t))
@@ -3929,8 +3971,12 @@ class DiskMasher(tk.Tk):
         started = time.monotonic()
 
         def track_line(t, codes, stalled):
+            if t == 36:
+                say("Tracks 36–40, beyond the standard 35:\n")
             if codes is None:
                 text = "no answer"
+            elif t > 35 and not any(c == 1 for c in codes):
+                text = "not formatted"
             else:
                 bad = [f"{s}: {_sector_problem(c)}" for s, c in enumerate(codes) if c != 1]
                 text = "all OK" if not bad else "; ".join(bad)
@@ -3945,15 +3991,16 @@ class DiskMasher(tk.Tk):
                 if not ok:
                     prep = f"Erase failed: {msg}"
                 elif not cancel_event.is_set():
-                    say(f"Formatting as {header[0].upper()},{header[1].upper()}…\n")
-                    err = format_disk(header[0], header[1], proc_store, cancel_event)
+                    say(f"Formatting as {header[0].upper()},{header[1].upper()}"
+                        f"{' with 40 tracks' if header[2] == 40 else ''}…\n")
+                    err = format_disk(header[0], header[1], proc_store, cancel_event, tracks=header[2])
                     if err:
                         prep = f"Format failed: {err}"
             res = None
             if not prep and not cancel_event.is_set():
-                self.after(0, lambda: (pbar.stop(), pbar.configure(mode="determinate", maximum=35, value=0)))
+                self.after(0, lambda: (pbar.stop(), pbar.configure(mode="determinate", maximum=40, value=0)))
                 say("Reading every track once, without retries…\n")
-                res = check_disk_health(35, track_line, proc_store, cancel_event)
+                res = check_disk_health(40, track_line, proc_store, cancel_event)
                 if image_path and res["tracks"] and not cancel_event.is_set():
                     try:
                         with open(image_path, "wb") as f:

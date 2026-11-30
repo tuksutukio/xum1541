@@ -20,13 +20,14 @@ class Engine(FakeTools):
         self.scenario(disk=self.image, dos=True)
         seen = []
         res = d.check_disk_health(on_track=lambda t, c, s: seen.append(t))
-        self.assertEqual(seen, list(range(1, 36)))
+        self.assertEqual(seen, list(range(1, 41)))
         self.assertEqual(res["stalls"], [])
+        self.assertEqual(d.extra_tracks(res), "none")
         verdict, lines = d.describe_health(res)
-        self.assertTrue(verdict.startswith("Healthy: all 683 sectors"), verdict)
+        self.assertEqual(verdict, "Healthy: all 683 sectors read on the first try (a 35-track disk).")
         self.assertEqual(lines, [])
         reads = [c for c in self.calls() if c.startswith("d64copy")]
-        self.assertEqual(len(reads), 35)
+        self.assertEqual(len(reads), 40)
         self.assertTrue(all(" -r 0 -E always " in c for c in reads))
         self.assertIn("d64copy -s 7 -e 7 -r 0 -E always 8", reads[6])
         # A reset before every track read.
@@ -35,7 +36,21 @@ class Engine(FakeTools):
             if c.startswith("d64copy"):
                 self.assertEqual(calls[i - 1], "cbmctrl reset")
         self.assertEqual(res["image"][:174848], _bytes(self.image))
-        self.assertEqual(len(res["image"]), 175531)
+        self.assertEqual(len(res["image"]), 175531)        # 35 tracks: 36–40 hold nothing
+        # Reading beyond 35 left the head out there: it ends with the head recovered.
+        self.assertEqual(self.commands()[-1], "I")
+        self.assertGreater(self.calls().index("cbmctrl command 8 I"),
+                           max(i for i, c in enumerate(self.calls()) if c.startswith("d64copy")))
+
+    def test_40_track_disk(self):
+        forty = self.write_file("forty.d64", make_d64(tracks=40, name="WORK"))
+        self.scenario(disk=forty, dos=True)
+        res = d.check_disk_health()
+        self.assertEqual(d.extra_tracks(res), "full")
+        self.assertEqual(d.describe_health(res)[0],
+                         "Healthy: all 768 sectors read on the first try (a 40-track disk).")
+        self.assertEqual(res["image"][:196608], _bytes(forty))
+        self.assertEqual(len(res["image"]), 197376)
 
     def test_bad_sectors_are_reported_per_track(self):
         self.scenario(disk=self.image, dos=True,
@@ -43,7 +58,7 @@ class Engine(FakeTools):
         res = d.check_disk_health()
         self.assertEqual(res["tracks"][19][0], 5)
         verdict, lines = d.describe_health(res)
-        self.assertTrue(verdict.startswith("2 bad sectors on 1 track (19)."), verdict)
+        self.assertEqual(verdict, "2 bad sectors on 1 track (19). Don't trust this disk with data.")
         self.assertIn("Don't trust", verdict)
         self.assertEqual(lines, ["Track 19: sector 0: 23, READ ERROR (checksum); "
                                  "sector 7: 21, READ ERROR (no sync)"])
@@ -62,7 +77,7 @@ class Engine(FakeTools):
         self.assertIsNone(res["tracks"][1])
         self.assertEqual(res["tracks"][2], [1] * 21)
         self.assertIsNone(res["lost"])
-        verdict, lines = d.describe_health(res, tracks=3)
+        verdict, lines = d.describe_health(res)
         self.assertIn("1 unreadable track", verdict)
         self.assertEqual(lines, ["Track  1: no answer (the read hung after this)"])
 
@@ -83,7 +98,7 @@ class Engine(FakeTools):
         res = d.check_disk_health(on_track=lambda t, c, s: t == 3 and ev.set(), cancel_event=ev)
         self.assertTrue(res["cancelled"])
         self.assertEqual(list(res["tracks"]), [1, 2, 3])
-        self.assertTrue(d.describe_health(res)[0].startswith("Cancelled after 3 of 35 tracks"))
+        self.assertTrue(d.describe_health(res)[0].startswith("Cancelled after 3 tracks"))
 
 
 class Describe(unittest.TestCase):
@@ -95,6 +110,29 @@ class Describe(unittest.TestCase):
         self.assertEqual(lines[0], "Track 19: sector 0: 21, READ ERROR (no sync); sectors "
                                    + ", ".join(str(s) for s in range(1, 19)) + ": not read")
         self.assertEqual(lines[2], "Track 22: sector 18: 23, READ ERROR (checksum)")
+
+    def ok(self, t):
+        return [1] * d.SECTORS_PER_TRACK[t - 1]
+
+    def test_decayed_40_track_format(self):
+        tracks = {t: self.ok(t) for t in range(1, 37)}
+        tracks.update({t: [3] + [0] * 16 for t in range(37, 41)})
+        res = {"tracks": tracks, "stalls": [], "lost": None, "cancelled": False}
+        self.assertEqual(d.extra_tracks(res), "partial")
+        verdict, lines = d.describe_health(res)
+        self.assertTrue(verdict.startswith("Tracks 1–35 healthy: all 683 sectors read on the first try. "
+                                           "Tracks 36–40 hold a partly unreadable 40-track format "
+                                           "(17 of 85 sectors read)"), verdict)
+        self.assertEqual(len(lines), 4)                     # tracks 37–40 listed
+
+    def test_unformatted_36_to_40_isnt_a_fault(self):
+        tracks = {t: self.ok(t) for t in range(1, 36)}
+        tracks[20] = [5] + [1] * 18
+        tracks.update({t: [3] + [0] * 16 for t in range(36, 41)})
+        res = {"tracks": tracks, "stalls": [], "lost": None, "cancelled": False}
+        verdict, lines = d.describe_health(res)
+        self.assertEqual(verdict, "1 bad sector on 1 track (20). Don't trust this disk with data.")
+        self.assertEqual(lines, ["Track 20: sector 0: 23, READ ERROR (checksum)"])
 
 
 class App(ArrangeApp):
@@ -133,16 +171,20 @@ class App(ArrangeApp):
         dest = os.path.join(self.state, "work_health.d64")
         out = self.go(path=dest)
         self.assertIn("Track  5: 3: 23, READ ERROR (checksum)", out)
+        self.assertIn("Track 37: not formatted", out)
         self.assertIn("1 bad sector on 1 track (5).", out)
         self.assertTrue(self.app._sv.get().startswith("1 bad sector"))
         self.assertEqual(self.windows[-1].title(), "Disk health: problems found")
         self.assertEqual(_bytes(dest)[174848 + d._blk(5, 3)], 5)
         self.assertEqual(self.loaded, [("work_health.d64",)])
-        self.assertFalse(any(c.startswith(("cbmforng", "cbmctrl upload")) for c in self.calls()))
+        # Nothing written: no format, no erase (execute) or write jobs; only the head
+        # recovery's bump and seek.
+        self.assertFalse(any(c.startswith("cbmforng") for c in self.calls()))
+        self.assertTrue({code for code, _ in self.jobs()} <= {0xC0, 0xB0})
 
     def test_erase_and_format_first(self):
         self.scenario(disk=self.image, dos=True)
-        out = self.go(header=("work", "01"))
+        out = self.go(header=("work", "01", 35))
         calls = self.calls()
         upload = next(i for i, c in enumerate(calls) if c.startswith("cbmctrl upload"))
         fmt = calls.index("cbmforng -r 2 8 work,01")
@@ -152,6 +194,11 @@ class App(ArrangeApp):
         self.assertIn("Healthy: all 683 sectors", out)
         self.assertIn("Erased, formatted and checked", out)
         self.assertEqual(self.windows[-1].title(), "Disk health: healthy")
+
+    def test_erase_and_format_40_tracks(self):
+        self.scenario(disk=self.image, dos=True)
+        self.go(header=("work", "01", 40))
+        self.assertIn("cbmforng -x -r 2 8 work,01", self.calls())
 
 
 if __name__ == "__main__":
