@@ -360,3 +360,10 @@ select line but not which VIA pin drives it). Directory reads, `V` and further `
 `cbmwrite` prints `[Fatal] could not open file for writing: 74,DRIVE NOT READY,18,00` and exits 0. The job queue
 shows the controller returned `$0F` for the BAM jobs. `cbmctrl reset` clears it (bit 5 back to 0), and the same
 write then succeeds. Diskmasher resets after every `d64copy` (`after_d64copy`).
+
+**After a reset the drive learns the disk ID from the track under the head** (2026-12-01, 1541): a 35-track format
+(ID `36`) over an older 40-track one (ID `40`, still on tracks 36–40). With a reset before each one-track
+`d64copy -r 0`: track 36 read fine, then 37 failed at once with `[Fatal] … 29, DISK ID MISMATCH,18,00` and no
+image file, 38 fine, 39 failed, and so on; on its own, after a seek to 18 and `I`, track 37 read 17/17. So after
+a read of a track whose headers carry another ID, the next `d64copy` fails on track 18 until the head has been
+back on a track with the main ID. Diskmasher's health check seeks 18 and sends `I` before each read beyond 36.

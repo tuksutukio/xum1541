@@ -249,7 +249,10 @@ format). A disk with any bad sector shouldn't be trusted with data.
 - **Tracks 36–40** are read too (about 30 s more), to tell what kind of disk it is. On a 35-track disk they hold
   nothing, and that's no fault ("a 35-track disk"). On a 40-track disk they count like the rest ("a 40-track
   disk", 768 sectors). If only some of their sectors read, they hold an old or decayed 40-track format: harmless
-  for the standard DOS, which never uses those tracks; Erase removes it, and a 40-track format renews it.
+  for the standard DOS, which never uses those tracks; Erase removes it, and a 40-track format renews it. If
+  they read fine but the disk's BAM is a plain 35-track one, they're **left over from an earlier 40-track
+  format** (a 35-track format, even with Demagnetize, doesn't touch them): the check says so and judges the
+  disk as 35-track.
 - The repair can format **40 tracks** (`cbmforng -x`); the check afterwards then covers all 40.
 - Cancel stops after the current track.
 

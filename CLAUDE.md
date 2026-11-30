@@ -100,7 +100,10 @@ to disk (`FB_PATHS` maps platform → files).
   until a power cycle, while track reads of the same disk always came back. Error codes are the controller's job
   results (`_job_error`); 0 = not read. Reads tracks 36–40 too; `extra_tracks` sorts them into none (35-track disk,
   no fault), full (40-track) or partial (a decayed 40-track format), and the check ends with `recover_head()`
-  (the head is left beyond 35). Optional Erase + `format_disk` (35 or 40 tracks, `-x`) first. Tested in
+  (the head is left beyond 35). Before each read beyond 36 it seeks 18 and sends `I` (`home`): after a reset the
+  DOS learns the ID from the track under the head, and a leftover 40-track format with another ID then made
+  every other read fail with 29 at 18/00. Readable 36–40 without an extended BAM count as such a leftover.
+  Optional Erase + `format_disk` (35 or 40 tracks, `-x`) first. Tested in
   `tests/test_health.py`.
 - **Directory editing (`move_to_first_slot`, Make first):** sector read/write jobs (`$80`/`$90`) in slot 2 via
   `_read_sector`/`_write_sector`, after bump + seek 18 (the seek teaches the drive the disk ID; without it reads give

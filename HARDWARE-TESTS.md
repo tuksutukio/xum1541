@@ -150,3 +150,8 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   after a check had left the head on track 18: rattling and metal dinging, 24 s; the next check found 5 bad
   sectors (last sector of tracks 24–30, three tracks hung) and the old 40-track format still on track 18
   (opencbm-tools.md, cbmforng `-n`). Not the disk: `-n` removed from the Format dialog.
+- **2026-12-01, 1541, Antti with the fixed build (01:12–01:27):** Check health with erase + 40-track format:
+  restored and healthy, no rattling. Then Format (35 tracks, Demagnetize, ID `36`) and a check: tracks 1–35 OK,
+  36/38/40 OK, 37/39 `29, DISK ID MISMATCH,18,00`: the old 40-track format (ID `40`) left on 36–40 and the ID the
+  drive learns after a reset (opencbm-tools.md); reproduced by hand, and track 37 read 17/17 on its own. The
+  check now homes the head before each read beyond 36 and reports such tracks as a leftover format.
