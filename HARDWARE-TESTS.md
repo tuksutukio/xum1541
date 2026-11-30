@@ -145,3 +145,8 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   OK; then `tools/health.py`: baseline and all five patterns, each read back twice, every sector OK and
   identical (writes 102 s, reads 82–84 s); final format 15 s. Whatever made it "bad" doesn't show in this drive
   today: maybe another drive's alignment, a fault since fixed, or a weakness these tests can't see.
+- **2026-12-01, 1541, Antti with the app's Check health (00:16–01:06):** on the flippy's side, checks with and
+  without erase + format, and with a 40-track format: all OK. Then Disk → Format with no head bump (`-n`), right
+  after a check had left the head on track 18: rattling and metal dinging, 24 s; the next check found 5 bad
+  sectors (last sector of tracks 24–30, three tracks hung) and the old 40-track format still on track 18
+  (opencbm-tools.md, cbmforng `-n`). Not the disk: `-n` removed from the Format dialog.
