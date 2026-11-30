@@ -140,3 +140,8 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   read gave 6 bad sectors (22/14 no sync; 23/10, 27/13, 34/4, 35/0 checksum; 33/8 code 4, data block not
   found), none at the earlier sector numbers (a new format places sectors anew, so that says little), track 27
   hung once. Better, not usable: still only tracks 19–35, so the mark is the likely cause.
+- **2026-11-30/12-01, 1541 alone, a flippy's side marked bad by Antti (`CORRUPT-DONTUSE`, nothing visible on it,
+  23:32–00:08):** a track read as found: 683/683 OK; Erase 1–40 (29 s), `cbmforng` (18 s), track read: 683/683
+  OK; then `tools/health.py`: baseline and all five patterns, each read back twice, every sector OK and
+  identical (writes 102 s, reads 82–84 s); final format 15 s. Whatever made it "bad" doesn't show in this drive
+  today: maybe another drive's alignment, a fault since fixed, or a weakness these tests can't see.
