@@ -247,7 +247,12 @@ format). A disk with any bad sector shouldn't be trusted with data.
   and on.
 - A pass means the disk reads well in this drive today. Another drive, with a slightly different head alignment,
   can disagree.
-- Checks 35 tracks. Cancel stops after the current track.
+- **Tracks 36–40** are read too (about 30 s more), to tell what kind of disk it is. On a 35-track disk they hold
+  nothing, and that's no fault ("a 35-track disk"). On a 40-track disk they count like the rest ("a 40-track
+  disk", 768 sectors). If only some of their sectors read, they hold an old or decayed 40-track format: harmless
+  for the standard DOS, which never uses those tracks; Erase removes it, and a 40-track format renews it.
+- The repair can format **40 tracks** (`cbmforng -x`); the check afterwards then covers all 40.
+- Cancel stops after the current track.
 
 ## Rearranging a disk: Sort and FB-ify
 
