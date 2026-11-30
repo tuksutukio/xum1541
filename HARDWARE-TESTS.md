@@ -123,3 +123,15 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   on every sector, data identical; writes 103 s, reads 81–83 s, 24 min in all. A healthy disk gives a clean
   sheet, as it should; a worn disk is the real test. The final format gave ID `2A` (the old ID was `36`: Claude
   read the listing's DOS type `2A` as the ID).
+- **2026-11-30, 1541 alone, a troubled disk (22:42–23:06):** one of ten new-old-stock disks (the other nine fine),
+  perhaps damaged by Antti's earlier opencbm scripting. As found: listing garbage ("20300 blocks free"); tracks
+  1–18 readable but all `$00` (only a SpeedDOS-style 40-track BAM at 18/0 `$C0–$D3`), 18/17 a checksum error,
+  tracks 19–35 no sync at all. A full `d64copy -r 0` read hung after track 17 and left the drive answering
+  nothing (`status` 170) until a power cycle; read one track at a time (`tools/trackread.py`, 30 s watchdog,
+  reset per track) the same disk gave no hang: no-sync tracks give up in 5–7 s. Two sectors on track 17 failed in
+  the full read and read fine track by track (marginal). After Erase 1–40 (29 s) and `cbmforng` (21 s; 15–18 s
+  on healthy disks): tracks 1–18 all OK, and every track 19–35 has 1–2 bad sectors (21 in all: mostly code 5,
+  data checksum, some code 3, no sync); the sector numbers differ per track. Tracks with a no-sync sector took
+  ~29 s; tracks 25 and 26 hung after their errors, the drive recovered with a reset. Suspected: a defect running
+  across the inner half of the surface (one hit per track), not wear and not the drive (the disk before passed
+  every pattern on the same drive); unproven.
