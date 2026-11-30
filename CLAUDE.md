@@ -94,6 +94,11 @@ to disk (`FB_PATHS` maps platform → files).
   Write protect is honoured (tested 2026-11-25, drive 9), but the 1571's sensor is optical: clear tape over the notch
   lets the light through, so the drive (DOS writes too) sees the disk as unprotected. Use opaque tape. The sense bit
   is `$1C00` bit 4 (0 = protected), readable with `cbmctrl download <unit> 0x1C00 1`.
+- **Disk health check (`check_disk_health`, Disk → Check health…, 2026-11-30):** one `d64copy -s T -e T -r 0 -E
+  always` per track (`read_track_raw`), a reset before each and a 30 s watchdog; after a hang a reset and a detect,
+  stopping if the drive is gone. Never a whole-disk read for this: on a damaged disk it hung and left a 1541 dead
+  until a power cycle, while track reads of the same disk always came back. Error codes are the controller's job
+  results (`_job_error`); 0 = not read. Optional Erase + `format_disk` first. Tested in `tests/test_health.py`.
 - **Directory editing (`move_to_first_slot`, Make first):** sector read/write jobs (`$80`/`$90`) in slot 2 via
   `_read_sector`/`_write_sector`, after bump + seek 18 (the seek teaches the drive the disk ID; without it reads give
   29). Checks the directory against the pane listing, saves a JSON backup (`DIR_BACKUP_DIR`;

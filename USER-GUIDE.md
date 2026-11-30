@@ -10,7 +10,7 @@ messages mean. For installation requirements, see [README.md](README.md).
 - [The window](#the-window)
 - [Choosing a drive](#choosing-a-drive)
 - [Files: write, read, scratch, rename, copy, make first](#files-write-read-scratch-rename-copy-make-first)
-- [Whole disks: images, format, erase](#whole-disks-images-format-erase)
+- [Whole disks: images, format, erase, health](#whole-disks-images-format-erase-health)
 - [Rearranging a disk: Sort and FB-ify](#rearranging-a-disk-sort-and-fb-ify)
 - [Local files and disk images](#local-files-and-disk-images)
 - [Cancel, and when something goes wrong](#cancel-and-when-something-goes-wrong)
@@ -149,7 +149,7 @@ How it works, and how it keeps the disk safe:
 
 To have the other files sorted as well, run [Sort](#sort) first, then Make first.
 
-## Whole disks: images, format, erase
+## Whole disks: images, format, erase, health
 
 ### Write an image to a disk
 
@@ -226,6 +226,28 @@ alone leaves the old tracks 36–40 in place, and the drive still finds them.
 - Afterwards the disk is checked: for "Tracks 36–40 only" the result should say the disk now checks as 35-track.
 - Erase works with 1541, 1570 and 1571 drives. A small routine of Diskmasher's own runs inside the drive for it.
 - Cancel stops after the current track; that track may be partly erased. Erase again to finish.
+
+### Check a disk's health
+
+**Disk → Check health…** reads every sector of the disk once, one track at a time, with the drive's retries
+turned off, so weak sectors show up as errors instead of being read on a later try. It takes about 5 minutes; a
+damaged disk takes longer. The result lists the bad sectors per track with the drive's error for each (for
+example `23, READ ERROR (checksum)`, or `21, READ ERROR (no sync)` for a sector or track that has lost its
+format). A disk with any bad sector shouldn't be trusted with data.
+
+- **Reading only, by default:** nothing is written. Tick **Save what was read** to keep an image of the disk in
+  the left pane's folder, with an error table marking the bad sectors: a rescue copy of a failing disk.
+- **Erase and format first, then check:** a repair attempt. It erases the whole disk, formats it with the name
+  and ID you give, and then checks it. This can bring back a disk whose format was damaged (for example by a
+  write that was interrupted). If the check afterwards still finds bad sectors, the surface itself is the
+  problem: dirt, a mark or wear. Everything on the disk is lost.
+- One track at a time is on purpose: a whole-disk read can hang on a badly damaged disk and leave the drive not
+  answering until it's switched off and on. A track that hangs is stopped after 30 s, the drive is reset, and the
+  check goes on. If the drive stops answering altogether, the check stops and says so: switch the drive off
+  and on.
+- A pass means the disk reads well in this drive today. Another drive, with a slightly different head alignment,
+  can disagree.
+- Checks 35 tracks. Cancel stops after the current track.
 
 ## Rearranging a disk: Sort and FB-ify
 
