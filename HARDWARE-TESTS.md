@@ -135,3 +135,8 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   ~29 s; tracks 25 and 26 hung after their errors, the drive recovered with a reset. Suspected: a defect running
   across the inner half of the surface (one hit per track), not wear and not the drive (the disk before passed
   every pattern on the same drive); unproven.
+  After Antti cleaned a fingerprint-like mark on the inner half with isopropanol (couldn't remove it fully): the
+  old format read back with the very same 21 bad sectors (repeatable); then Erase, `cbmforng` (18 s) and a track
+  read gave 6 bad sectors (22/14 no sync; 23/10, 27/13, 34/4, 35/0 checksum; 33/8 code 4, data block not
+  found), none at the earlier sector numbers (a new format places sectors anew, so that says little), track 27
+  hung once. Better, not usable: still only tracks 19–35, so the mark is the likely cause.
