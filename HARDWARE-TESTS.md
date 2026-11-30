@@ -116,3 +116,10 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   row, each with a 45 s no-progress watchdog: 30 × OK, 683/683, 82–83 s each, no stall, all 30 images
   byte-identical (one SHA-1). The first unattended-style run; supports "two drives on the bus" as the cause of the
   stalls seen earlier (drive 9 alone remains to be run).
+- **2026-11-30, 1541 alone, first disk health check prototype (22:16–22:40):** a scratch script (not in the app)
+  on a sacrificial disk (`36TRACKOK`): a baseline read, then five patterns (`$00`, `$FF`, `$55`, `$AA`, seeded
+  random) each written to all 683 sectors with `d64copy` and read back twice with `d64copy -r 0 -E always`
+  (no retries, per-sector error map), every byte compared; a final `cbmforng`. All 11 reads: 683/683, error code 1
+  on every sector, data identical; writes 103 s, reads 81–83 s, 24 min in all. A healthy disk gives a clean
+  sheet, as it should; a worn disk is the real test. The final format gave ID `2A` (the old ID was `36`: Claude
+  read the listing's DOS type `2A` as the ID).
