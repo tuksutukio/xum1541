@@ -31,6 +31,7 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 - **Swap one thing at a time** when hunting a fault: the disk between drives, the drive on a unit (DIP switches),
   the devices on the bus. Two of each kind make the comparison.
 - **Update the matrix** after every hardware test, and mark cells stale when the code behind them changes.
+- **Name the version** a run used (Help → About, or the log's `--- Diskmasher … started` line), from 2026-12-01 on.
 - **Next candidates:** drive 9 alone over a long run (does it still stall?); Erase and Make first on the
   1541; the VIC-1541 (ROM via a dump compared with VICE's ROM files); the 1570s and 1541-IIs; SD2IEC.
 

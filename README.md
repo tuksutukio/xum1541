@@ -38,6 +38,7 @@ It is **not** a general-purpose file manager. The left pane does only what a dis
 - **Read IEC files to image** — read selected files from the connected drive into a selected local image file; pre-flight checks block count and image writability before any IEC activity starts *(see Work in progress below)*
 
 ### UI and workflow
+- **Version** in Help → About (and in the log at each start): `0.1.<minutes since 1970 at the last program change> (<commit>)`, read from git; see CLAUDE.md "Version"
 - Commander-style split pane with adjustable sash; geometry and sash position persisted across sessions
 - Left pane: `..` at the top of the list goes up one folder (so does ⌘↑) and selects the folder you came from; the File menu has New directory…, New image… and Move to Trash… (⌘⌫), which moves the selected files and folders to the macOS Trash after a confirmation that lists them, so Finder's Put Back works
 - Multi-select with Cmd-click (macOS convention) on both panes

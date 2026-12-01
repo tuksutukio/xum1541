@@ -28,6 +28,16 @@ The "UI layout" and "lockup" sections moved here on 2026-10-15 from Claude's per
 - State outside the repo: prefs (geometry, sash, checkbox defaults) in `~/.config/diskmasher/prefs.ini`; single-instance
   PID file `~/.diskmasher.pid`. The left pane starts at `~`.
 
+## Version
+
+`program_version()` (Antti, 2026-12-01; the scheme of `~/src/ivt/ivt_version.py`): `VERSION` (major.minor, set by hand
+in `diskmasher.py`: the minor up for a new feature, 1.0 when Antti says so), then the minutes since 1970 (UTC) at
+the last commit that changed `PROGRAM_FILES` (`diskmasher.py`, `drive/`, `fb/`; docs and tests don't count), then
+that commit's short id, `+changes` when those files differ from it. Read from git at start (a commit can't hold its
+own id); shown in Help → About and logged at start. **Never rewrite `main`'s history** (no rebase or force-push),
+or versions stop sorting. Record the version (About, or the log's start line) with hardware test results.
+Tested in `tests/test_version.py`.
+
 ## Architecture
 
 Everything is in `diskmasher.py`; `fb/` holds the File Browser boot binaries that "FB-ify disk" and "Sort disk" write
