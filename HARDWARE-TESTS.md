@@ -73,6 +73,7 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 | Check health (read only, 40 tracks) | ✓ 2026-12-01 (Antti; ~6 min) | — | — | — |
 | Check health with erase + format (35 / 40 tracks) | ✓ 2026-12-01 (Antti) | — | — | — |
 | Check health on a leftover 40-track format (home before 37–40) | ✓ 2026-12-01 (Antti; IDs `40` under `35`, 37–40 read 17/17 each) | — | — | — |
+| Cross-link report (Read to image) and Rebuild separating them | ✓ 2026-12-01 (Antti, 0.1.29935838; `crosslink_test.d64`: report right, No left the disk alone, Yes separated, files identical) | — | — | — |
 | Cancel during a disk check | ✓ 2026-11-26 | — | — | — |
 | Cancel during an image read | — | ✓ 2026-11-25 (a 1571; unit not recorded) | | — |
 | UI walk-through, Sort and FB-ify dialogs | ✓ 2026-11-26 (Antti) | — | — | — |

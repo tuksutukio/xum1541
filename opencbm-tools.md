@@ -36,7 +36,8 @@ Key options:
 - Writing 40-track images to disks **pre-formatted to 40 tracks** with `cbmforng -x` works perfectly
 - **Unconfirmed:** whether writing a 40-track image to a genuinely virgin/unformatted disk works
 - **Rule: for 40-track images, always `cbmforng -x` before `d64copy` unless the disk is known to already be 40-track formatted**
-- Reading to an image creates the file **at full size before reading**: a read stopped at 10% left 174848 bytes, so
+- Reading to an image creates the file **at full size before reading**, and says so first: `[Warning] growing image
+  file to 683 blocks` on every read into a new file (not a problem; Diskmasher hides it). A read stopped at 10% left 174848 bytes, so
   the file size never proves a complete read. A complete read exits 0 and ends with `683 blocks copied.` (1571 drive,
   35-track disk, 48 s; 2026-11-25)
 - Exits on SIGTERM (code 143) within a second, mid-read; the bus was fine afterwards (reset + `detect` OK)

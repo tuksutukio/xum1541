@@ -94,6 +94,12 @@ to disk (`FB_PATHS` maps platform → files).
   image, FB written with `cbmwrite` (an old FB scratched first, then a reset), then `rewrite_directory`. Tested on
   the 1541 2026-11-26: sort 13.5 s, full re-read identical except 18/1 and 18/4, backup restore 9.9 s, `LOAD"*"`
   gave the FB byte-identical.
+- **Cross-links (`analyze_image`, 2026-12-01):** `cross_links` = sectors claimed by more than one file or by a file
+  and the directory; `free_but_used` = sectors in use that the BAM marks free (how they start: the Copy/Rename `71`
+  writes). `describe_cross_links` reports both (Read to image's report via `describe_image`). They don't block Sort
+  (directory only). Rebuild asks before separating (an `askyesno` on the Tk thread, the worker waits on an Event;
+  No → the disk untouched, an info box). Test image: `tools/make_crosslink_image.py`. Tested in
+  `tests/test_crosslinks.py`, and on the 1541 2026-12-01.
 - **Track 36 in `probe_disk`:** all 17 sectors OK = present; none = 35-track disk; some = `t36_partial`, a decayed
   40-track disk: reads use 40 tracks, Write image without pre-format refuses.
 - **Erase (`erase_tracks`, drive code `drive/erase.s`):** the only code of ours that runs in the drive. Loaded to
