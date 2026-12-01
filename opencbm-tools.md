@@ -62,7 +62,7 @@ Key options:
   ASCII (`S0:SEQTEST`). Lowercase names match nothing, and the drive still answers `01, FILES SCRATCHED,00`.
 
 **`cbmread` leaves a 1571 at 2 MHz too** (2026-11-26, drive 9): VIA 1 `$1801` read `$99` after a reset and `$38`
-after one `cbmread` (bit 5, believed to be the 1/2 MHz select, set). In that state 15 status reads and 5 directory
+after one `cbmread` (bit 5, the 1/2 MHz select, set). In that state 15 status reads and 5 directory
 reads all came back clean, and DOS commands run about twice as fast (a 13-file scratch: 66 s, against 170 s after a
 reset).
 
@@ -355,8 +355,8 @@ d64copy -2 8 image.d71       # two-sided (1571)
 ## d64copy leaves a 1571 at 2 MHz (2026-11-25)
 
 After `d64copy` (read or write) on a 1571, the drive can stay at 2 MHz while its DOS is in 1541 mode: VIA 1 `$1801` bit 5
-stays set (believed to be the 1/2 MHz select; `drive-1571-service-manual-1986` p.12 documents a 1 MHz/2 MHz
-select line but not which VIA pin drives it). Directory reads, `V` and further `d64copy` runs still work, but opening a file for writing fails:
+stays set: the 1/2 MHz select, VIA 1 PA5 (`drive-1571-service-manual-1986` p.6 memory map: VIA U9 at `$1800`;
+p.32 schematic: U9 PA5 labelled "1/2 MHZ"; p.12 describes the select line; its wire on to the gate array wasn't traced). Directory reads, `V` and further `d64copy` runs still work, but opening a file for writing fails:
 `cbmwrite` prints `[Fatal] could not open file for writing: 74,DRIVE NOT READY,18,00` and exits 0. The job queue
 shows the controller returned `$0F` for the BAM jobs. `cbmctrl reset` clears it (bit 5 back to 0), and the same
 write then succeeds. Diskmasher resets after every `d64copy` (`after_d64copy`).
