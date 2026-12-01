@@ -94,6 +94,11 @@ to disk (`FB_PATHS` maps platform → files).
   image, FB written with `cbmwrite` (an old FB scratched first, then a reset), then `rewrite_directory`. Tested on
   the 1541 2026-11-26: sort 13.5 s, full re-read identical except 18/1 and 18/4, backup restore 9.9 s, `LOAD"*"`
   gave the FB byte-identical.
+- **Rename (`rename_disk`, Disk → Rename…, 2026-12-01):** 18/0 `$90–$9F` only, via the same sector jobs
+  (`_read_directory`, `_write_sector`), after checking the pane's name; backup of 18/0 (`op: rename`, which
+  `last_backup` skips), Cancel off for the write, read-back, then `I`: the DOS keeps the BAM in RAM and writes it
+  back with the next save. The ID isn't changed (it's in every sector header). Tested in
+  `tests/test_rename_disk.py`; not yet on hardware.
 - **Undo (`undo_rearrange`, Disk → Undo, 2026-12-01):** the newest backup for the disk (`last_backup`, by name
   and ID; undo's own backups skipped) and its op. Never writes old bytes back (the old `restore_directory_backup`
   did, which could bring back entries pointing at reused sectors, i.e. cross-links): it compares the disk's
