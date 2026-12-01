@@ -3919,12 +3919,12 @@ class DiskMasher(tk.Tk):
             row=1, column=0, columnspan=4, sticky="w", padx=(22, 0), pady=(0, 6))
         ttk.Label(box, text="Name:").grid(row=2, column=0, sticky="e", padx=(22, 4))
         safe_name = _format_safe(name.upper().encode("latin-1", "replace")) and name
-        name_var = tk.StringVar(value=safe_name or "DISKNAME")
+        name_var = tk.StringVar(value=cbm_display(safe_name) if safe_name else "DISKNAME")   # as Format shows it
         name_entry = ttk.Entry(box, textvariable=name_var, width=18)
         name_entry.grid(row=2, column=1, sticky="w")
         ttk.Label(box, text="ID:").grid(row=2, column=2, sticky="e", padx=(12, 4))
         did = self.cbm_pane.disk_id
-        id_var = tk.StringVar(value=did if len(did) == 2 and _format_safe(did.upper().encode()) else "01")
+        id_var = tk.StringVar(value=cbm_display(did) if len(did) == 2 and _format_safe(did.upper().encode()) else "01")
         id_entry = ttk.Entry(box, textvariable=id_var, width=5)
         id_entry.grid(row=2, column=3, sticky="w", pady=(0, 4))
         forty = tk.BooleanVar(value=False)
