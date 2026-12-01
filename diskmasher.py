@@ -203,8 +203,12 @@ def analyze_image(data):
 
     Returns a dict: tracks, disk_name, double_sided, ext_bam, files (name, type, blocks,
     max_track, problem), bad_sectors {track: count}, data_beyond_35 (tracks 36–40 hold
-    non-blank sectors that no file uses), and problems (reasons Sort/FB-ify must not
-    rewrite this disk). Raises ValueError for sizes it doesn't handle (.d71, .d81)."""
+    non-blank sectors that no file uses), problems (reasons Sort/FB-ify must not
+    rewrite this disk), cross_links (sectors claimed by more than one file, or by a file
+    and the directory: [{"sector": (t, s), "owners": [names; "(directory)"]}]) and
+    free_but_used (sectors in use that the BAM marks free, so the next file written can
+    take them and cross-link: [((t, s), owner)]). Raises ValueError for sizes it doesn't
+    handle (.d71, .d81)."""
     sizes = {174848: (35, False), 175531: (35, True), 196608: (40, False), 197376: (40, True)}
     if len(data) not in sizes:
         raise ValueError(f"unsupported image size {len(data)}")
@@ -225,8 +229,9 @@ def analyze_image(data):
         "disk_name": bam[0x90:0xA0].rstrip(b"\xa0").decode("latin-1"),
         "double_sided": bam[3] == 0x80,   # drive-1571-users-guide-1985 p.116
         "ext_bam": None, "files": [], "bad_sectors": {}, "data_beyond_35": [],
-        "problems": [],
+        "problems": [], "cross_links": [], "free_but_used": [],
     }
+    owners = {}                       # (t, s) -> [who uses it], in directory order
     # Extended-BAM hint only (layouts not in c64doc; seen: cbmforng -x writes $C0–$D3).
     if any(bam[0xC0:0xD4]):
         res["ext_bam"] = "SpeedDOS-style ($C0)"
@@ -256,6 +261,8 @@ def analyze_image(data):
         blk = sector(t, s)
         t, s = blk[0], blk[1]
     used |= seen_dir | {(18, 0)}
+    for ts in [(18, 0)] + dir_sectors:
+        owners.setdefault(ts, []).append("(directory)")
 
     for dt, ds in dir_sectors:
         blk = sector(dt, ds)
@@ -291,6 +298,8 @@ def analyze_image(data):
                 blk2 = sector(ct, cs)
                 ct, cs = blk2[0], blk2[1]
             used |= set(chain)
+            for ts in chain:
+                owners.setdefault(ts, []).append(name)
             f["max_track"] = max((c[0] for c in chain), default=0)
             if f["max_track"] > 35:
                 f["problem"] = f["problem"] or f"uses track {f['max_track']} (beyond 35)"
@@ -304,6 +313,22 @@ def analyze_image(data):
         if any(not blank(t, s) and (t, s) not in used and not is_bad(t, s)
                for s in range(SECTORS_PER_TRACK[t - 1])):
             res["data_beyond_35"].append(t)
+
+    # Cross-links: seen 2026-11-26, NOTES and USERDATA sharing 2/0 after a failed write had
+    # left a block the BAM didn't count (opencbm-tools.md, Copy/Rename and 71).
+    for ts, who in sorted(owners.items()):
+        if len(who) > 1:
+            res["cross_links"].append({"sector": ts, "owners": who})
+
+    def bam_free(t, s):               # BAM entry of track t at 4*t: count, then a bitmap, 1 = free
+        if t > 35:
+            return False
+        e = bam[4 * t:4 * t + 4]
+        return bool(e[1 + s // 8] >> (s % 8) & 1)
+
+    for ts, who in sorted(owners.items()):
+        if bam_free(*ts):
+            res["free_but_used"].append((ts, who[0]))
 
     if res["double_sided"]:
         res["problems"].append("the disk is double-sided (1571); only one side was read")
@@ -326,6 +351,32 @@ def describe_image(info):
                      ", ".join(map(str, info["data_beyond_35"])) +
                      " (loader data or leftovers; kept in the image).")
     lines += info["problems"]
+    lines += describe_cross_links(info)
+    return lines
+
+
+def describe_cross_links(info):
+    """Lines about cross-linked files and sectors in use that the BAM marks free."""
+    lines, pairs = [], {}
+    for c in info.get("cross_links", []):
+        who = tuple(dict.fromkeys(c["owners"]))      # a file twice on one sector: a loop, reported elsewhere
+        if len(who) > 1:
+            pairs.setdefault(who, []).append(c["sector"])
+    for who, secs in pairs.items():
+        names = [w if w.startswith("(") else f'"{w}"' for w in who]
+        joined = ", ".join(names[:-1]) + " and " + names[-1]
+        where = ", ".join(f"{t}/{s}" for t, s in secs[:6]) + ("…" if len(secs) > 6 else "")
+        lines.append(f"Cross-linked: {joined} share {len(secs)} sector{'s' if len(secs) != 1 else ''} "
+                     f"({where}). Changing one changes the other, and scratching one frees "
+                     f"sectors the other still uses. Rebuild gives each its own copy.")
+    fbu = info.get("free_but_used", [])
+    if fbu:
+        where = ", ".join(f"{t}/{s}" for (t, s), _ in fbu[:6]) + ("…" if len(fbu) > 6 else "")
+        who = ", ".join(dict.fromkeys(f'"{o}"' if not o.startswith("(") else o for _, o in fbu))
+        lines.append(f"In use but marked free in the BAM: {len(fbu)} sector{'s' if len(fbu) != 1 else ''} "
+                     f"({where}, used by {who}). The next file written can take "
+                     f"{'them' if len(fbu) != 1 else 'it'} and cross-link. Rebuild writes a fresh BAM; "
+                     f"the drive's Validate (V) fixes the BAM too.")
     return lines
 
 
@@ -4522,7 +4573,8 @@ class DiskMasher(tk.Tk):
                     state = ("The disk was not changed." if not o["touched"] else
                              "The disk was changed and may be incomplete: write the image of "
                              "the original back with Write image.")
-                    messagebox.showerror("Rebuild not done", f"{err}\n\n{state}{saved}")
+                    (messagebox.showinfo if o.get("declined") else messagebox.showerror)(
+                        "Rebuild not done", f"{err}\n\n{state}{saved}")
                     self._set_status("Rebuild not done.")
                 else:
                     self._set_status(o["msg"] + (f" Original image: {o['image']}" if o["image"] else ""))
@@ -4561,13 +4613,39 @@ class DiskMasher(tk.Tk):
                     return
                 o["read_ok"] = True
                 src = _read_bytes(original)
-                names = [x["name"].upper() for x in analyze_image(src)["files"]]
+                info = analyze_image(src)
+                names = [x["name"].upper() for x in info["files"]]
                 if len(names) != len(listing) or any(
                         a != b.upper() for a, (_, b, _) in zip(names, listing)
                         if a.isascii() and b.isascii()):
                     o["error"] = ("The disk doesn't match the directory shown (was it swapped?). "
                                   "Refresh and try again.")
                     return
+
+                links = describe_cross_links({"cross_links": info["cross_links"]})
+                if links:
+                    # Ask first (Antti, 2026-11-27: detect, report, and Rebuild asks).
+                    answer, asked = [False], threading.Event()
+
+                    def ask():
+                        try:
+                            answer[0] = messagebox.askyesno(
+                                "Cross-linked files",
+                                "\n\n".join(links) + "\n\nRebuild will give each file its own copy of "
+                                "the shared sectors, so the files no longer affect each other. The "
+                                "shared data most likely belonged to only one of them; check both "
+                                "files afterwards.\n\nGo on with Rebuild?", icon="warning")
+                        finally:
+                            asked.set()
+                    self.after(0, ask)
+                    while not asked.wait(0.2):
+                        if cancel_event.is_set():
+                            return
+                    if not answer[0]:
+                        o["error"] = "Rebuild stopped: the cross-linked files were left as they are."
+                        o["declined"] = True
+                        return
+                    o["separated"] = links
 
                 step("build", "Copying the files into a fresh image…")
                 built = os.path.join(tmp, "rebuilt.d64")
@@ -4625,7 +4703,8 @@ class DiskMasher(tk.Tk):
                     o["error"] = (f"The disk doesn't read back as written: {len(bad)} sector(s) "
                                   f"differ ({', '.join(bad[:8])}{'…' if len(bad) > 8 else ''}).")
                     return
-                o["msg"] = "Rebuild done: every sector written and read back identical."
+                o["msg"] = "Rebuild done: every sector written and read back identical." + (
+                    " Cross-linked files now have their own copies; check them." if o.get("separated") else "")
             except Exception as e:
                 o["error"] = f"Unexpected error: {e}"
             finally:
