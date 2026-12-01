@@ -1441,6 +1441,85 @@ def move_to_first_slot(index, listing, on_step=None, proc_store=None, cancel_eve
     return ok, msg, backup
 
 
+def disk_name_problem(name):
+    """Why `name` can't be a disk name as typed, or None: at most 16 characters, plain
+    ASCII $20–$5A once uppercased (letters typed in either case become unshifted PETSCII
+    letters, as Format makes them), no quote (it would break the listing's header)."""
+    if not name.strip():
+        return "The name can't be empty."
+    bad = sorted({c for c in name if not (" " <= c.upper() <= "Z") or c == '"'})
+    if bad:
+        return "The name can't contain " + " ".join(repr(c) for c in bad) + "."
+    if len(name) > 16:
+        return f"The name is {len(name)} characters; at most 16 fit."
+    return None
+
+
+def rename_disk(new_name, expect, on_step=None, proc_store=None, cancel_event=None,
+                enter_critical=None):
+    """Change the disk name in the BAM (18/0 $90–$9F) of the disk in DRIVE; nothing else
+    (Antti, 2026-12-01: rename without rewriting an image). The ID stays: it's also in
+    every sector header, which only a format writes. expect: the name the right pane
+    shows; a different disk in the drive is refused. Steps: reset, read 18/0 with sector
+    jobs, check, save a backup of 18/0, write it (enter_critical first: Cancel off),
+    read it back, then `I`, so the DOS reads the BAM afresh: it keeps a copy in drive RAM
+    and writes that back with the next save, which would bring the old name back.
+    Returns (ok, message)."""
+    def step(text):
+        if on_step:
+            on_step(text)
+
+    def cancelled():
+        return cancel_event is not None and cancel_event.is_set()
+
+    problem = disk_name_problem(new_name)
+    if problem:
+        return False, problem[0].lower() + problem[1:].rstrip(".")
+    raw = new_name.upper().encode("ascii")
+    log_event(f"--- rename disk on drive {DRIVE} to {new_name!r}")
+    step("Preparing the drive…")
+    reset_and_settle()
+    if cancelled():
+        return False, "cancelled"
+    det = _run_bounded(["cbmctrl", "detect"], 10)
+    model = dict(parse_detect(det[1])).get(DRIVE, "") if det and det[0] == 0 else ""
+    if not re.search(r'\b15(41|70|71)\b', model):
+        return False, (f"drive {DRIVE} does not answer" if not model else
+                       f"only implemented for 1541/1570/1571 drives, not {model}")
+    if model.startswith(("1570", "1571")):
+        _run_bounded(["cbmctrl", "command", DRIVE, "U0>M0"], 10)
+        drive_status()
+    with tempfile.TemporaryDirectory() as tmp:
+        step("Reading the disk name…")
+        bam, sectors, err = _read_directory(tmp, proc_store, cancel_event)
+        if err:
+            return False, err
+        if _petscii_key(bam[0x90:0xA0]) != _petscii_key(expect.encode("latin-1", "replace")):
+            return False, ("the disk in the drive isn't the one listed (was it swapped?); "
+                           "refresh and try again")
+        new = bytearray(bam)
+        new[0x90:0xA0] = raw.ljust(16, b"\xa0")
+        if bytes(new) == bytes(bam):
+            return True, "the disk already has that name"
+        if cancelled() or (enter_critical is not None and not enter_critical()):
+            return False, "cancelled"
+        backup = _save_dir_backup(bam, [(18, 0, bam)], f"rename the disk to {new_name!r}",
+                                  {"op": "rename"})
+        step("Writing the new name…")
+        err = _write_sector(18, 0, bytes(new), tmp)
+        if err:
+            return False, f"writing 18/0 failed: {err}. The old BAM is saved in {backup}"
+        step("Checking what was written…")
+        data, err = _read_sector(18, 0, tmp)
+        if err or data != bytes(new):
+            return False, (f"18/0 doesn't read back as written ({err or 'different bytes'}). "
+                           f"The old BAM is saved in {backup}")
+    _run_bounded(["cbmctrl", "command", DRIVE, "I"], 10)
+    drive_status()
+    log_event("--- done: rename disk")
+    return True, f'the disk is now called "{new_name.upper()}"'
+
+
 def _backup_bodies(b):
     """The listed entries' bodies of a directory backup, in its directory order."""
     secs, out, t, s = b["sectors"], [], 18, 1
@@ -1463,6 +1542,8 @@ def last_backup(name_key, id_key):
             with open(path) as f:
                 b = json.load(f)
         except (OSError, ValueError):
+            continue
+        if b.get("op") == "rename":           # a renamed BAM, not a directory order
             continue
         if (_petscii_key(bytes.fromhex(b.get("disk_name", ""))) != name_key or
                 _petscii_key(bytes.fromhex(b.get("disk_id", ""))) != id_key):
@@ -2540,6 +2621,7 @@ class CbmDirPane(ttk.Frame):
         disk_btn  = ttk.Menubutton(nav, text="Disk")
         disk_menu = tk.Menu(disk_btn, tearoff=False)
         disk_menu.add_command(label="Format…",  command=lambda: self.event_generate("<<FormatRequest>>"))
+        disk_menu.add_command(label="Rename…",  command=lambda: self.event_generate("<<RenameDiskRequest>>"))
         disk_menu.add_command(label="FB-ify…",  command=lambda: self.event_generate("<<FBifyRequest>>"))
         disk_menu.add_command(label="Sort…",    command=lambda: self.event_generate("<<SortRequest>>"))
         disk_menu.add_command(label="Rebuild…", command=lambda: self.event_generate("<<RebuildRequest>>"))
@@ -2845,6 +2927,7 @@ class DiskMasher(tk.Tk):
         self.cbm_pane.bind("<<EraseRequest>>",    self._when_free(self._erase_disk))
         self.cbm_pane.bind("<<HealthRequest>>",   self._when_free(self._health_disk))
         self.cbm_pane.bind("<<UndoRequest>>",     self._when_free(self._undo_disk))
+        self.cbm_pane.bind("<<RenameDiskRequest>>", self._when_free(self._rename_disk))
         self.cbm_pane.bind("<<ReadImageRequest>>",   self._when_free(self._read_image_from_cbm))
         self.cbm_pane.bind("<<ReadToImageRequest>>", self._when_free(self._read_to_image))
         self.cbm_pane.bind("<<ScratchRequest>>",     self._when_free(self._scratch_files))
@@ -3252,6 +3335,70 @@ class DiskMasher(tk.Tk):
                     self._set_status("Refreshed." + (MULTI_DRIVE_NOTE if self._multi_drives else ""))
             self.after(0, _done)
         self._start_op('Refreshing', _run)
+
+    def _rename_disk(self):
+        """Disk → Rename…: a new disk name in the BAM (rename_disk), about 5 seconds."""
+        old = self.cbm_pane.disk_name.strip()
+        if not old:
+            messagebox.showinfo("Rename disk", "Refresh the right pane first: no disk is listed.", parent=self)
+            return
+        dlg = tk.Toplevel(self)
+        dlg.title("Rename disk")
+        dlg.resizable(False, False)
+        dlg.transient(self)
+        dlg.grab_set()
+        _take_focus(dlg)
+        ttk.Label(dlg, padding=(14, 12, 14, 4), justify="left",
+                  text=f'Drive {DRIVE}, disk "{cbm_display(old)}" {cbm_display(self.cbm_pane.disk_id)}.\n'
+                       "Only the name changes, in one sector; files and the ID stay as they are\n"
+                       "(the ID is in every sector's header, which only Format writes).").grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(dlg, text="New name:").grid(row=1, column=0, sticky="e", padx=(14, 4), pady=6)
+        var = tk.StringVar(value=cbm_display(old))
+        ent = ttk.Entry(dlg, textvariable=var, width=20)
+        ent.grid(row=1, column=1, sticky="w", padx=(0, 14))
+        ent.select_range(0, tk.END)
+        ent.focus_set()
+        ttk.Label(dlg, foreground="gray", justify="left", padding=(14, 0, 14, 4),
+                  text="Up to 16 characters. Undo won't find this disk's earlier Sort or\n"
+                       "FB-ify after a rename: they are kept under the old name.").grid(
+            row=2, column=0, columnspan=2, sticky="w")
+
+        def _go(event=None):
+            new = var.get().strip()
+            problem = disk_name_problem(new)
+            if problem:
+                messagebox.showerror("Rename disk", problem, parent=dlg)
+                return
+            dlg.destroy()
+            set_msg, close, cancel_event, proc_store = self._make_task_dialog("Rename disk", "Starting…")
+            self._set_status(f'Renaming the disk to "{new.upper()}"…')
+
+            def run():
+                try:
+                    ok, msg = rename_disk(new, old, on_step=lambda t: set_msg(t), proc_store=proc_store,
+                                          cancel_event=cancel_event, enter_critical=set_msg.enter_critical)
+                except Exception as e:
+                    ok, msg = False, f"unexpected error: {e}"
+
+                def done():
+                    close()
+                    if cancel_event.is_set() and msg == "cancelled":
+                        return          # _cancel_and_recover reports and refreshes
+                    text = msg[0].upper() + msg[1:] + "."
+                    self._set_status(text if ok else f"Rename not done: {msg}.")
+                    if not ok:
+                        messagebox.showerror("Rename disk", f"Not done: {msg}.")
+                    self.cbm_pane.refresh()
+                self.after(0, done)
+            self._start_op("Rename disk", run)
+
+        btns = ttk.Frame(dlg)
+        btns.grid(row=3, column=0, columnspan=2, pady=(6, 10))
+        ttk.Button(btns, text="Rename", command=_go).pack(side="left", padx=8)
+        ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side="left", padx=8)
+        ent.bind("<Return>", _go)
+        dlg.wait_window()
 
     def _undo_disk(self):
         """Disk → Undo Sort / FB-ify / Make first: undo_rearrange, after saying what the last

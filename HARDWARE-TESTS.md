@@ -75,6 +75,8 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 | Check health on a leftover 40-track format (home before 37–40) | ✓ 2026-12-01 (Antti; IDs `40` under `35`, 37–40 read 17/17 each) | — | — | — |
 | Cross-link report (Read to image) and Rebuild separating them | ✓ 2026-12-01 (Antti, 0.1.29935838; `crosslink_test.d64`: report right, No left the disk alone, Yes separated, files identical) | — | — | — |
 | Rebuild: data outside the files (asks, default No), a file listed twice kept as one | ✓ 2026-12-01 (Antti, 0.1.29935894; `crosslink_test2.d64`: No left the disk alone, Yes rebuilt; every file's data identical, CLEAN and SAME still one chain, 18/10 blank) | — | — | — |
+| Undo Sort / FB-ify (and refusals) | ✓ 2026-12-01 (Antti, 0.1.29935954–29935965: FB-ify undone, second undo refused, Sort undo refused after a new file, done after scratching it) | — | — | — |
+| Rename disk | — | — | — | — |
 | Cancel during a disk check | ✓ 2026-11-26 | — | — | — |
 | Cancel during an image read | — | ✓ 2026-11-25 (a 1571; unit not recorded) | | — |
 | UI walk-through, Sort and FB-ify dialogs | ✓ 2026-11-26 (Antti) | — | — | — |

@@ -213,6 +213,17 @@ A double-sided disk (1571) is refused: reading `.d71` images isn't supported yet
 
 A cancelled format leaves the disk unusable until it is formatted again.
 
+### Rename a disk
+
+**Disk → Rename…** gives the disk a new name in about 5 seconds, without rewriting any files: the name is 16 bytes
+in one sector (the BAM, track 18 sector 0). The old sector is saved first, what was written is read back, and
+the drive is then told to read the BAM again (otherwise the next file saved could bring the old name back).
+
+- Up to 16 characters; letters in either case become the usual capitals. A comma is fine, a `"` isn't.
+- The disk ID stays: it's also written in the header of every sector, and only Format writes those.
+- Undo finds a disk's Sort, FB-ify and Make first by its name, so after a rename it won't offer the earlier
+  ones.
+
 ### Erase a disk
 
 **Disk → Erase…** overwrites tracks so that nothing on them can be read back. Two choices:
