@@ -178,12 +178,13 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   the disk: `write_image_to_disk` then `read_disk_to_file`, all 683 sectors compared. 10 × OK, writes 102 s, reads
   82–84 s, 0 differing sectors, no stalls. With the 30 reads of 2026-11-26/27, the 1541 alone has shown no stall in
   40 full transfers.
-- **2026-12-02, 1541 alone, three of Antti's old flippies, the sides marked "bad" (00:46–01:29, 0.1.29936033):**
+- **2026-12-02, 1541 alone, four of Antti's old flippies, the sides marked "bad" (00:46–01:39, 0.1.29936033):**
   each side erased (1–40, 29 s), formatted for 40 tracks (`cbmforng -x`, 21 s) and health-checked (40 tracks,
   ~6 min). Disk 1 (good side: a Lykia game disk; bad side: garbage directory, chain to track 75): all 768 sectors
   OK. Disk 2 (good side `36TRACKOK`; bad side `CORRUPT-DONTUSE`): all 768 OK. Disk 3 (good side `36TRACKOK`; bad
   side `FE`): track 1 sector 7 no sync, track 2 sector 3 checksum (read hung, reset recovered); Antti found a
   sub-millimetre scratch with dirt near the rim and cleaned it (isopropanol); a second round: track 1 sectors
   9 + 10, track 2 sector 6, the rest OK. So a fixed defect on the outermost tracks, which cleaning didn't
-  help (a scratch, not dirt). Two of three "bad" sides were sound; Antti suspects old `cbmforng -n` formats
+  help (a scratch, not dirt). Disk 4 (good side: Lykia again; bad side `36TRACKOK`): all 768 OK. Three of four
+  "bad" sides were sound; Antti suspects old `cbmforng -n` formats
   (opencbm-tools.md) behind some of the marks.
