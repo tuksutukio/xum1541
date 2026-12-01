@@ -3413,6 +3413,15 @@ class DiskMasher(tk.Tk):
 
         self._start_op('Writing files', run, local=True, fresh=True)
 
+    def _disk_in_drive_text(self):
+        """', "NAME" ID, N files' for the disk the right pane last listed, or ''."""
+        name = self.cbm_pane.disk_name.strip()
+        if not name:
+            return ""
+        n = len(self.cbm_pane._entries)
+        return (f', "{cbm_display(name)}" {cbm_display(self.cbm_pane.disk_id)}, '
+                f"{n} file{'s' if n != 1 else ''}" if n else f', "{cbm_display(name)}" (no files)')
+
     def _write_image_to_cbm(self, path):
         size     = os.path.getsize(path)
         fmt_info = IMAGE_FORMATS.get(size)
@@ -3453,11 +3462,23 @@ class DiskMasher(tk.Tk):
             hdr_lbl.configure(state="normal" if prefmt_var.get() else "disabled")
         _toggle()
 
+        # What gets overwritten (Antti, 2026-12-01): every sector of the disk in the drive,
+        # as last listed in the right pane (a disk swapped since isn't known).
+        target = self._disk_in_drive_text()
+        ttk.Label(dlg, padding=(12, 4, 12, 0), justify="left", foreground="#b03000",
+                  text=f"Overwrites everything on the disk in drive {DRIVE}{target}.\n"
+                       "A write-protected disk is refused.").grid(row=2, column=0, columnspan=2, sticky="w")
+
         btn_frame = ttk.Frame(dlg)
-        btn_frame.grid(row=2, column=0, columnspan=2, pady=(4, 10))
+        btn_frame.grid(row=3, column=0, columnspan=2, pady=(4, 10))
 
         def _do_write():
             do_fmt = prefmt_var.get()
+            if not messagebox.askyesno(
+                    "Write disk image",
+                    f"Write {basename} to drive {DRIVE}?\n\nEverything on the disk{target} is "
+                    "overwritten. This cannot be undone.", icon="warning", parent=dlg):
+                return
             dlg.destroy()
             prog, pbar, close_btn, _append, proc_store, cancel_event = \
                 self._make_progress_window(f"Writing {basename}…")

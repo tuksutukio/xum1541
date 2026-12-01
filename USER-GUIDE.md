@@ -159,7 +159,11 @@ To have the other files sorted as well, run [Sort](#sort) first, then Make first
    disk; tick this for a new or erased disk. The disk is formatted with the image's own name and ID, as the
    original was (the write replaces the name anyway, but the ID is also in every sector's header, which only a
    format writes). An image whose name or ID has characters the formatter can't reproduce gets `DISK` and `01`.
-4. Click **Write**. A window shows the progress.
+4. Click **Write**, and confirm. A window shows the progress.
+
+**Writing an image overwrites everything on the disk**, every sector, whatever it held. The dialog names the disk
+it will overwrite (as last listed in the right pane: refresh after swapping disks) and asks once more before
+starting. A write-protected disk is refused.
 
 Details:
 
