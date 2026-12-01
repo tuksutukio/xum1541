@@ -259,6 +259,9 @@ matter, read it to an image first, or tick **Save what was read**, so the check'
   and ID you give, and then checks it. This can bring back a disk whose format was damaged (for example by a
   write that was interrupted). If the check afterwards still finds bad sectors, the surface itself is the
   problem: dirt, a mark or wear. Everything on the disk is lost.
+- **A disk rejected after an earlier failed format deserves a second chance:** erase, format and check it here
+  before throwing it away. Of four old flippy sides once marked "bad", three were sound (2026-12-02); a format
+  that skips the head bump (`cbmforng -n`, which Diskmasher never uses) can fail on a perfectly good disk.
 - One track at a time is on purpose: a whole-disk read can hang on a badly damaged disk and leave the drive not
   answering until it's switched off and on. A track that hangs is stopped after 30 s, the drive is reset, and the
   check goes on. If the drive stops answering altogether, the check stops and says so: switch the drive off
