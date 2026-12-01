@@ -4661,10 +4661,17 @@ class DiskMasher(tk.Tk):
                 pbar.pack_forget()
                 mins = (time.monotonic() - started) / 60
                 if cancel_event.is_set():
-                    _append("\nCancelled." + (" The disk was being erased or formatted: format it before use."
-                                               if header else "") + "\n")
+                    if res is not None:
+                        # Cancelled while reading: what was read so far still counts (a
+                        # failing disk is often cancelled because it's slow).
+                        verdict, lines = describe_health(res)
+                        _append(f"\n{verdict}\n" + ("\n" + "\n".join(lines) + "\n" if lines else ""))
+                    else:
+                        verdict = "Cancelled."
+                        _append("\nCancelled." + (" The disk was being erased or formatted: format it "
+                                                   "before use." if header else "") + "\n")
                     prog.title("Health check cancelled")
-                    self._set_status("Health check cancelled.")
+                    self._set_status(verdict if res is not None else "Health check cancelled.")
                     prog._finish()
                     return
                 if prep:

@@ -167,6 +167,7 @@ class App(ArrangeApp):
         def recording(title):
             prog, pbar, close_btn, append, ps, ev = make(title)
             self.windows.append(prog)
+            self.cancel = ev
 
             def rec(t, raw=False):
                 self.text.append(t)
@@ -213,6 +214,24 @@ class App(ArrangeApp):
         self.assertIn("Healthy: all 683 sectors", out)
         self.assertIn("Erased, formatted and checked", out)
         self.assertEqual(self.windows[-1].title(), "Disk health: healthy")
+
+    def test_cancel_shows_what_was_read(self):
+        # 2026-12-01: a cancelled check said only "Cancelled.", dropping the tracks read.
+        self.scenario(disk=self.image, dos=True)
+        read = d.read_track_raw
+
+        def counting(t, *a, **k):
+            if t == 4:
+                self.cancel.set()
+            return read(t, *a, **k)
+        d.read_track_raw = counting
+        self.app._cancel_and_recover = lambda ps, ev: None     # the real one resets the bus
+        try:
+            out = self.go()
+        finally:
+            d.read_track_raw = read
+        self.assertIn("Cancelled after 3 tracks: 0 bad sectors so far.", out)
+        self.assertEqual(self.windows[-1].title(), "Health check cancelled")
 
     def test_erase_and_format_40_tracks(self):
         self.scenario(disk=self.image, dos=True)
