@@ -2812,7 +2812,9 @@ class DiskMasher(tk.Tk):
         "read or write, even in a healthy drive, can damage such a disk beyond repair. A "
         "shedding disk can also leave dirt on the drive's head that harms the next disk.")
     STARTUP_BULLETS = (
-        "Read a disk to an image before writing to it, if its contents matter.",
+        "If a disk's contents matter, read it to an image first, before anything else, a "
+        "health check included. Every pass over a fragile disk can be its last, so make the "
+        "first one count.",
         "Keep rare originals write-protected (opaque tape over the notch).",
         "If a disk scrapes, squeaks or reads with many errors, stop and clean the head.",
         "For best results, have only one drive on the serial bus at a time: switch the "
