@@ -334,6 +334,21 @@ the default; the data may also be left over from a failed write. To copy such a 
 image, which copy every sector as it is. Copy protection that a `.d64` can't hold at all (deliberate errors,
 non-standard tracks) is lost either way.
 
+### Undo Sort, FB-ify or Make first
+
+**Disk → Undo Sort / FB-ify / Make first…** puts the files back in their order from before the last of these on
+the disk in the drive, and removes the FB files that FB-ify added. It first says what the last change was and
+asks.
+
+Undo only works while the disk holds exactly the files that change left behind, at the same places. If a file
+has been saved, scratched or replaced since, Undo does nothing and says what differs: an old directory would
+point at sectors that other files now use. It never writes the old directory back as it was; it only reorders
+the entries that are on the disk now (and scratches the added FB files), with the same checks as Sort.
+
+- If FB-ify replaced an FB that was already there, the old one can't be brought back: Undo removes the new one,
+  and you can FB-ify again.
+- Undo goes back one step. Undoing twice does nothing the second time.
+
 ## Local files and disk images
 
 - **Navigating:** double-click a folder (or press Return) to open it. `..` at the top of the list goes up one
@@ -418,8 +433,7 @@ What the check can find:
   folder, as `<disk name>_backup.d64`.
 - **"Only one copy running" marker:** `~/.diskmasher.pid`
 
-A directory backup can be written back to the disk to undo a Make first, Sort or FB-ify; there is no menu item
-for that yet.
+The directory backups are what **Disk → Undo** uses (see [Undo](#undo-sort-fb-ify-or-make-first)).
 
 ## Limits
 
