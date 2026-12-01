@@ -306,8 +306,8 @@ def reset_and_settle():
 def after_d64copy(cancel_event=None):
     """reset_and_settle() after every d64copy, unless the run was cancelled (then the cancel
     sequence owns the bus and resets it itself). d64copy's fast-transfer code can leave a
-    1571 at 2 MHz under its 1541-mode DOS (VIA 1 $1801 bit 5 stays set; believed to be the
-    1/2 MHz select, drive-1571-service-manual-1986 p.12 has the line but not the pin); the DOS then
+    1571 at 2 MHz under its 1541-mode DOS (VIA 1 $1801 bit 5, PA5, the 1/2 MHz select, stays
+    set: drive-1571-service-manual-1986 p.6 memory map and p.32 schematic); the DOS then
     reads fine but every file write fails with 74,DRIVE NOT READY,18,00 (controller job
     result $0F) until a reset. Seen twice on drive 8, 2026-11-25; a reset fixed it both times."""
     if cancel_event is None or not cancel_event.is_set():

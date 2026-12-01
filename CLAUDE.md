@@ -171,8 +171,8 @@ to disk (`FB_PATHS` maps platform → files).
 
 - **Writes fail after `d64copy`, 2026-11-25 (drive 8, 1571):** twice, a file write (`cbmwrite`) right after a `d64copy`
   (a read at 15:15, a Write image at 16:13) failed with `74,DRIVE NOT READY,18,00` while directory reads and `V` worked.
-  The controller had rejected the BAM jobs with `$0F`; VIA 1 `$1801` bit 5 was still set from `d64copy` (believed to be the 1/2 MHz select; the service
-  manual p.12 confirms such a line, not which pin drives it).
+  The controller had rejected the BAM jobs with `$0F`; VIA 1 `$1801` bit 5 was still set from `d64copy`: the 1/2 MHz select
+  (VIA 1 PA5; drive-1571-service-manual-1986 p.6 memory map, VIA U9 at `$1800`; p.32 schematic, U9 PA5 "1/2 MHZ").
   `cbmctrl reset` fixed it at once. Not a drive fault and not about which drive formatted the disk (first suspected).
 - **Next if it recurs:** try the SIGKILL-from-terminal case first. Real fix: a programmatic USB device reset via
   macOS IOKit, or check whether `xum1541cfg` has a reset command. Not yet investigated.
