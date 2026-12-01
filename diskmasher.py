@@ -1454,15 +1454,15 @@ def _backup_bodies(b):
 def last_backup(name_key, id_key):
     """(path, backup dict) of the newest directory backup for a disk, or (None, None).
     name_key, id_key: _petscii_key of the disk name and ID (raw BAM bytes or cbmctrl text
-    both work). Undo's own backups don't count: undoing an undo isn't offered."""
+    both work). Undo's own backups count too: when the newest is one, the last change was
+    already undone, and Undo offers nothing (it goes back one step only; 2026-12-01, Antti
+    saw a second Undo offer the FB-ify again)."""
     best = (None, None)
     for path in glob.glob(os.path.join(DIR_BACKUP_DIR, "*.json")):
         try:
             with open(path) as f:
                 b = json.load(f)
         except (OSError, ValueError):
-            continue
-        if b.get("op") == "undo":
             continue
         if (_petscii_key(bytes.fromhex(b.get("disk_name", ""))) != name_key or
                 _petscii_key(bytes.fromhex(b.get("disk_id", ""))) != id_key):
@@ -1513,6 +1513,8 @@ def undo_rearrange(listing, on_step=None, proc_store=None, cancel_event=None, en
     path, b = last_backup(_petscii_key(bam[0x90:0xA0]), _petscii_key(bam[0xA2:0xA4]))
     if not b:
         return False, "there is no Sort, FB-ify or Make first of this disk to undo"
+    if b.get("op") == "undo":
+        return False, f"the last change to this disk was already undone ({b.get('made')}): nothing to undo"
     now, then = _listed_bodies(sectors), _backup_bodies(b)
     added = {n.upper().encode("latin-1") for n in b.get("added", [])}
     target = [x for x in then if _entry_name(x) not in added]
@@ -3228,6 +3230,10 @@ class DiskMasher(tk.Tk):
         if not b:
             messagebox.showinfo("Undo", "There is no Sort, FB-ify or Make first of this disk to undo"
                                 + (f' ("{cbm_display(name)}").' if name else "."), parent=self)
+            return
+        if b.get("op") == "undo":
+            messagebox.showinfo("Undo", f'The last change to "{cbm_display(name)}" was already undone '
+                                f"({b.get('made')}). Undo goes back one step only.", parent=self)
             return
         if not messagebox.askyesno("Undo",
                 f'Undo the last change to "{cbm_display(name)}" on drive {DRIVE}?\n\n'

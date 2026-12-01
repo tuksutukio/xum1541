@@ -33,7 +33,18 @@ class UndoFBify(ArrangeApp):
         self.assertIn("S0:FB", self.commands())
         ok, msg = d.undo_rearrange(self.listing_now())
         self.assertFalse(ok)
-        self.assertIn("nothing to undo", msg)
+        self.assertIn("already undone", msg)
+        # The menu item says so before asking anything (2026-12-01: it offered the FB-ify again).
+        self.app._undo_disk = d.DiskMasher._undo_disk.__get__(self.app)
+        self.app.cbm_pane.disk_name, self.app.cbm_pane.disk_id = "work", "01"
+        infos, info = [], d.messagebox.showinfo
+        d.messagebox.showinfo = lambda *a, **k: infos.append(a)
+        try:
+            self.app._undo_disk()
+        finally:
+            d.messagebox.showinfo = info
+        self.assertEqual(self.questions, [])
+        self.assertIn("already undone", infos[0][1])
 
     def test_a_replaced_fb_cant_come_back(self):
         listing = self.disk([f("ZED", 3), f("FB", 5), f("ALPHA", 1)])
