@@ -179,8 +179,8 @@ Details:
    **Read image**.
 
 A full read takes about a minute. Afterwards the window lists what's in the image: its files, sectors that couldn't
-be read (they are marked inside the image, in its error table), and any data on tracks 36–40 that belongs to no
-file. If fewer blocks were read than the disk holds, it says how many are missing.
+be read (they are marked inside the image, in its error table), any data on tracks 36–40 that belongs to no
+file, cross-linked files, and sectors in use that the BAM marks free (see [Rebuild](#rebuild)). If fewer blocks were read than the disk holds, it says how many are missing.
 
 If the read is cancelled or fails, what was read is kept under a name ending in `-incomplete.d64`, never under the
 name you chose, so a partial image is never mistaken for a good one. A failing disk may not read a second time, so
@@ -296,6 +296,26 @@ right after `FB`. The C64DTV version isn't offered.
 
 FB is the one thing these write as a file. An FB already on the disk is replaced. The other files keep their order
 behind it (Sort sorts them). FB isn't added to a double-sided (1571) disk; Sort without FB works there.
+
+### Rebuild
+
+**Disk → Rebuild…** rewrites the whole disk: it reads it, builds a fresh image with the same files in the same
+order (each file in one piece, a new BAM), optionally formats the disk (**Format first**, on by default), writes the
+new image and reads it back to compare. It takes about 5 minutes. Every file's data is checked against the
+original before anything is written, and the disk isn't touched until then. Tick the image option to keep an image
+of the disk as it was.
+
+Rebuilding renews every sector's signal, packs the files together, and fixes the two kinds of damage below. It
+handles 35-track, single-sided disks.
+
+**Cross-linked files** are two files whose chains of sectors meet, so they share one or more sectors: changing one
+changes the other, and scratching one frees sectors the other still uses. They come from a write that failed
+half-way, or from a BAM that marked a used sector free. Rebuild stops after reading the disk and asks before it
+separates them; each file then gets its own copy of the shared sectors. The shared data most likely belonged to only
+one of the files, so check both afterwards. Answering No leaves the disk as it was.
+
+**Sectors in use but marked free in the BAM** are how a cross-link starts: the next file written can take such a
+sector. Rebuild writes a fresh BAM; the drive's Validate (`V`) fixes the BAM too.
 
 ## Local files and disk images
 

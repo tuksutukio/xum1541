@@ -3634,7 +3634,12 @@ class DiskMasher(tk.Tk):
                 out = []
                 def _text(t):
                     out.append(t)
-                    self.after(0, lambda t=t: _append(t, True))
+                    # d64copy announces that it creates the file at full size before reading
+                    # ("[Warning] growing image file to 683 blocks", every new file): not a
+                    # problem, but it reads like one (Antti, 2026-12-01). Kept in `out`.
+                    t = re.sub(r'\[Warning\] growing image file to \d+ blocks\n?', '', t)
+                    if t:
+                        self.after(0, lambda t=t: _append(t, True))
                 reset_and_settle()
                 try:
                     rc = 1 if cancel_event.is_set() else stream_retrying(cmd, _text, proc_store, cancel_event)
