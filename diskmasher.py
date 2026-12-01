@@ -1472,6 +1472,38 @@ def last_backup(name_key, id_key):
     return best
 
 
+def describe_op(b):
+    return {"sort": "Sort", "fb-ify": "FB-ify", "make first": "Make first"}.get(b.get("op"), "rearrange")
+
+
+def listing_differences(listing, b):
+    """What differs between the right pane's listing [(blocks, name, type)] and a backup's
+    entries (or those entries without the files FB-ify added): '' when the listing matches
+    either, else e.g. 'new on the disk: NEW'. Names, types and sizes only; undo_rearrange
+    checks the start sectors on the drive."""
+    then = _backup_bodies(b)
+    added = {n.upper().encode("latin-1") for n in b.get("added", [])}
+
+    def key_body(x):
+        return (_petscii_key(_entry_name(x)), FILE_TYPES.get(x[0] & 0x07, "?").lower(), x[28] | x[29] << 8)
+    now = sorted((_petscii_key(n.encode("latin-1", "replace")), t.lower().strip("*<"), bl)
+                 for bl, n, t in listing)
+    full = sorted(key_body(x) for x in then)
+    less = sorted(key_body(x) for x in then if _entry_name(x) not in added)
+    if now in (full, less):
+        return ""
+    names_now = {k[0] for k in now}
+    names_then = {k[0] for k in full}
+    shown = {_petscii_key(n.encode("latin-1", "replace")): cbm_display(n) for _, n, _ in listing}
+    shown.update({_petscii_key(_entry_name(x)): cbm_display(_entry_name(x).decode("latin-1")).upper()
+                  for x in then})
+    gone = sorted(shown[k] for k in names_then - names_now)
+    new = sorted(shown[k] for k in names_now - names_then)
+    return "; ".join(p for p in (("new on the disk: " + ", ".join(new)) if new else "",
+                                 ("not on the disk any more: " + ", ".join(gone)) if gone else "",
+                                 "files were rewritten" if not new and not gone else "") if p)
+
+
 def describe_backup(b):
     """A sentence about what undoing this backup does."""
     op = b.get("op")
@@ -3234,6 +3266,15 @@ class DiskMasher(tk.Tk):
         if b.get("op") == "undo":
             messagebox.showinfo("Undo", f'The last change to "{cbm_display(name)}" was already undone '
                                 f"({b.get('made')}). Undo goes back one step only.", parent=self)
+            return
+        changed = listing_differences(self.cbm_pane._entries, b)
+        if changed:
+            # Said before asking (Antti, 2026-12-01). The worker's check on the drive, start
+            # sectors included, still runs; the listing can't show those.
+            messagebox.showinfo("Undo", f'Undo isn\'t possible: "{cbm_display(name)}" has changed since '
+                                f"its last {describe_op(b)} ({b.get('made')}): {changed}.\n\nUndoing now "
+                                "would bring back an old directory over sectors other files use.",
+                                parent=self)
             return
         if not messagebox.askyesno("Undo",
                 f'Undo the last change to "{cbm_display(name)}" on drive {DRIVE}?\n\n'
