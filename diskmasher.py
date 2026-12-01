@@ -35,6 +35,17 @@ def _save_prefs(cfg):
 
 DRIVE = "8"   # the drive all operations use; changed only by DiskMasher._select_drive
 START_DIR = os.path.expanduser("~")
+
+
+def start_dir(saved):
+    """The left pane's first folder: the one it showed last time (prefs [left] folder), or
+    if that's gone (per-project folders get wiped, Antti 2026-12-01) its nearest parent
+    that still exists, else the home folder."""
+    p = os.path.abspath(os.path.expanduser(saved)) if saved else ""
+    while p and not os.path.isdir(p):
+        parent = os.path.dirname(p)
+        p = "" if parent == p else parent
+    return p or START_DIR
 RELEVANT_EXTENSIONS = {".d64", ".d71", ".d81", ".prg", ".seq", ".usr", ".t64", ".tap", ".crt"}
 TYPE_EXT = {"PRG": ".prg", "SEQ": ".seq", "USR": ".usr", "REL": ".rel"}
 
@@ -2039,7 +2050,8 @@ def _safe_filename(name):
 class FilesystemPane(ttk.Frame):
     def __init__(self, parent, **kw):
         super().__init__(parent, **kw)
-        self._path = START_DIR
+        self._path = start_dir(_load_prefs().get("left", "folder", fallback=""))
+        self._saved_path = self._path
         self._entries = []
         self._build()
         self._load()
@@ -2162,9 +2174,25 @@ class FilesystemPane(ttk.Frame):
                 pass
         threading.Thread(target=_run, daemon=True).start()
 
+    def _remember_folder(self):
+        """Save the current folder for the next start, when it changed (at every change, not
+        at close: a quit that skips the close handler would lose it)."""
+        if self._path == getattr(self, "_saved_path", None):
+            return
+        self._saved_path = self._path
+        try:
+            cfg = _load_prefs()
+            if "left" not in cfg:
+                cfg["left"] = {}
+            cfg["left"]["folder"] = self._path
+            _save_prefs(cfg)
+        except Exception:
+            pass
+
     def _load(self, select_name=None):
         """List the current folder. A `..` entry comes first (except at /); select_name,
         if given, is selected and scrolled into view (the folder we just came up from)."""
+        self._remember_folder()
         self._hdr.set(self._path)
         self.lb.delete(0, tk.END)
         self._entries = []
