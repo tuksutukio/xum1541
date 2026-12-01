@@ -59,9 +59,9 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 | Write image, no format | ✓ 2026-11-26 | ✓ 2026-11-25 | ✓ 2026-11-26 (189 s) | ◐ 2026-11-26 (102 s clean; later one slowed to ~6× and was stopped) |
 | Write image with pre-format | — | — | ✓ 2026-11-26 (format 17 s) | — |
 | Read files (`cbmread`, PRG/SEQ/USR) | ✓ 2026-11-26 | — | ✓ 2026-11-25 | — |
-| Write files (`cbmwrite`) | ✗ 2026-11-26 after a scratch without reset (74) | ✗ 2026-11-25 after `d64copy` without reset (74) | ✓ 2026-11-25 | — |
+| Write files (`cbmwrite`) | ✓ 2026-12-01 (`tools/hw_smoke.py`: PRG/SEQ/USR, a 17-char local name kept USR via `-f`); ✗ 2026-11-26 after a scratch without reset (74) | ✗ 2026-11-25 after `d64copy` without reset (74) | ✓ 2026-11-25 | — |
 | Scratch, full disk (`S:*`) | ✓ 2026-11-26 (count right, 189 s) | — | ◐ 2026-11-26 (count unreliable) | — |
-| Rename / Copy (drive's R and C) | ◐ 2026-11-26 (next writes 71 until a reset, as on the 1571) | — | ◐ 2026-11-26 (next writes 71 until a reset) | — |
+| Rename / Copy (drive's R and C) | ✓ 2026-12-01 (with the app's reset after each, the next write worked; `hw_smoke.py`); ◐ 2026-11-26 (next writes 71 until a reset, as on the 1571) | — | ◐ 2026-11-26 (next writes 71 until a reset) | — |
 | Make first | ✓ 2026-11-26 (11.4 s, `LOAD"*"` checked) | — | ✓ 2026-11-26 (shared engine, 12 s) | ✓ 2026-11-26 (13 s) |
 | Sort (directory only) | ✓ 2026-11-26 | — | ✓ 2026-11-26 (12 s) | ✓ 2026-11-26 (13.4 s) |
 | Restore a directory backup | ✓ 2026-11-26 | — | ✓ 2026-11-26 (8.1 s) | — |
@@ -166,3 +166,8 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   With that build (01:36–): erase + 40-track format + check, all OK; erase + 35-track format + check, all OK.
   Then (02:04–02:19) erase + 40-track format (ID `40`) + check, a plain 35-track Format (ID `35`) over it, and a
   check: tracks 1–40 all read, `I` before each of 37–40, no ID errors.
+- **2026-12-01, 1541, `tools/hw_smoke.py` (0.1.29935975, 23:13–23:17, 273 s):** format, writes of PRG/SEQ/USR
+  (one from a 17-character local name: USR, so the `-f` fix holds), read-backs identical, the drive's C and R each
+  followed by a write after a reset (no 71), scratch (count 01), Sort and Undo, FB-ify and Undo (FB scratched,
+  order back), Rename disk, a full read: 683/683, analysis clean (no cross-links, BAM consistent, no data
+  outside the files), every file's data intact, BAM free count = listing (646). 23 of 23 passed.
