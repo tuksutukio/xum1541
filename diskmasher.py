@@ -3447,9 +3447,9 @@ class DiskMasher(tk.Tk):
                     self.after(0, lambda: _append(f"\nCopying image…\n"))
                     reset_and_settle()
                     out = []
-                    def _collect(t):
+                    def _collect(t, raw=False):
                         out.append(t)
-                        _append(t)
+                        _append(t, raw)
                     rc = 1 if cancel_event.is_set() else self._pty_run(copy_cmd, _collect, proc_store)
                     after_d64copy(cancel_event)
                     text = "".join(out)
@@ -3634,7 +3634,7 @@ class DiskMasher(tk.Tk):
                 out = []
                 def _text(t):
                     out.append(t)
-                    self.after(0, lambda t=t: _append(t))
+                    self.after(0, lambda t=t: _append(t, True))
                 reset_and_settle()
                 try:
                     rc = 1 if cancel_event.is_set() else stream_retrying(cmd, _text, proc_store, cancel_event)
@@ -3714,8 +3714,12 @@ class DiskMasher(tk.Tk):
 
         txt_frame = ttk.Frame(prog)
         txt_frame.pack(fill="both", expand=True, padx=6, pady=(2, 2))
+        # Our own messages wrap at word boundaries (Antti, 2026-12-01: long report lines
+        # needed sideways scrolling); the tools' output (tag "raw": progress bars, cbmforng's
+        # tables) keeps its lines whole.
         txt = tk.Text(txt_frame, font=("Menlo", 10), state="disabled",
-                      wrap="none", relief="flat", bd=0)
+                      wrap="word", relief="flat", bd=0)
+        txt.tag_configure("raw", wrap="none")
         vsb = ttk.Scrollbar(txt_frame, orient="vertical", command=txt.yview)
         txt.configure(yscrollcommand=vsb.set)
         txt.pack(side="left", fill="both", expand=True)
@@ -3742,9 +3746,9 @@ class DiskMasher(tk.Tk):
 
         prog.protocol("WM_DELETE_WINDOW", _on_close_button)
 
-        def _append(text):
+        def _append(text, raw=False):
             txt.configure(state="normal")
-            txt.insert(tk.END, text)
+            txt.insert(tk.END, text, ("raw",) if raw else ())
             txt.see(tk.END)
             txt.configure(state="disabled")
 
@@ -3762,7 +3766,7 @@ class DiskMasher(tk.Tk):
         """Run cmd via pty, streaming output to _append on the Tk thread. Returns exit code.
         Call from a worker thread."""
         try:
-            return stream_retrying(cmd, lambda t: self.after(0, lambda t=t: _append(t)), proc_store)
+            return stream_retrying(cmd, lambda t: self.after(0, lambda t=t: _append(t, True)), proc_store)
         except Exception as e:
             self.after(0, lambda: _append(f"\nError: {e}\n"))
             return 1

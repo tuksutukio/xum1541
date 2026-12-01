@@ -168,9 +168,9 @@ class App(ArrangeApp):
             prog, pbar, close_btn, append, ps, ev = make(title)
             self.windows.append(prog)
 
-            def rec(t):
+            def rec(t, raw=False):
                 self.text.append(t)
-                append(t)
+                append(t, raw)
             return prog, pbar, close_btn, rec, ps, ev
         self.windows = []
         self.app._make_progress_window = recording
