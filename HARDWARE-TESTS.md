@@ -69,6 +69,9 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 | Rebuild (with format) | ✓ 2026-11-26 | — | ◐ 2026-11-26 (disk rebuilt right; the read-back stalled at track 2) | ✗ 2026-11-26 (write after the format: header not found on track 1, head banging) |
 | Erase | ✓ 2026-11-26 (whole disk, 29 s; native 1541 ROM) | — | ✓ 2026-11-25 (write protect honoured) | — |
 | Format (Disk → Format) | ✓ 2026-11-26 (`cbmforng`, 18 s, after Erase) | — | ✓ 2026-11-25 | — |
+| Check health (read only, 40 tracks) | ✓ 2026-12-01 (Antti; ~6 min) | — | — | — |
+| Check health with erase + format (35 / 40 tracks) | ✓ 2026-12-01 (Antti) | — | — | — |
+| Check health on a leftover 40-track format (home before 37–40) | — (fix 32fdd30 untested) | — | — | — |
 | Cancel during a disk check | ✓ 2026-11-26 | — | — | — |
 | Cancel during an image read | — | ✓ 2026-11-25 (a 1571; unit not recorded) | | — |
 | UI walk-through, Sort and FB-ify dialogs | ✓ 2026-11-26 (Antti) | — | — | — |
@@ -155,3 +158,4 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   36/38/40 OK, 37/39 `29, DISK ID MISMATCH,18,00`: the old 40-track format (ID `40`) left on 36–40 and the ID the
   drive learns after a reset (opencbm-tools.md); reproduced by hand, and track 37 read 17/17 on its own. The
   check now homes the head before each read beyond 36 and reports such tracks as a leftover format.
+  With that build (01:36–): erase + 40-track format + check, all OK; erase + 35-track format + check, all OK.
