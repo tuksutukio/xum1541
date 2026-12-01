@@ -3,6 +3,7 @@
 Format and rules: "Open items" in ~/src/claude-home/CLAUDE.md. Imported by CLAUDE.md.
 The wider backlog is README.md "Planned and to-do"; only these are tracked as items for now (Antti, 2026-10-15).
 
+- todo · 2026-12-01 · From c64doc: the 1571 1/2 MHz select is confirmed as VIA 1 PA5 = `$1801` bit 5 (drive-1571-service-manual-1986 p.6 memory map: VIA U9 at `$1800`; p.32 schematic: U9 PA5 labelled "1/2 MHZ"; the wire on to the gate array's ACCL input wasn't traced). Drop "believed to be" and cite these pages in CLAUDE.md ("Writes fail after d64copy", the lockup evidence) and opencbm-tools.md (2 MHz sections)
 - parked · 2026-07-16 · "Create new image": add .d71 and .d81 (currently greyed out, only .d64 implemented) · when: a d71/d81 is actually needed · → README.md "Planned and to-do"
 - parked · 2026-06-30 · xum1541 lockup after cancel: may already be fixed; run the untested SIGKILL-from-terminal case; if it locks up, investigate a programmatic USB reset via IOKit (or `xum1541cfg`) instead of a physical replug · when: a lockup happens again · → CLAUDE.md "xum1541 lockup: evidence so far"
 - parked · 2026-06-30 · Revisit window/pane proportions (defaults 1100×660, sash ~halfway) once the app has more mileage · when: next diskmasher UI work · → CLAUDE.md "UI layout"
