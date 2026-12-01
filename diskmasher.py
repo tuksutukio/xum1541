@@ -19,6 +19,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
+from tkinter import font as tkfont
 
 PREFS_FILE = os.path.expanduser("~/.config/diskmasher/prefs.ini")
 
@@ -363,20 +364,61 @@ def analyze_image(data):
 
 
 def describe_image(info):
-    """Human-readable lines for an analyze_image() result."""
-    lines = [f'{info["tracks"]}-track image, {len(info["files"])} file(s).']
+    """Human-readable lines for an analyze_image() result: a summary line, one short
+    "• " line per finding, then (after an empty line) one paragraph on what the disk
+    findings mean. The long per-finding wording (describe_cross_links, describe_hidden)
+    is for Rebuild's questions (Antti, 2026-12-01: the report needs to read as a list)."""
+    n = len(info["files"])
+    lines = [f'{info["tracks"]}-track image, {n} file{"s" if n != 1 else ""}.']
+    items = []
     if info["ext_bam"]:
-        lines.append(f'Extended BAM found: {info["ext_bam"]}.')
+        items.append(f'Extended BAM: {info["ext_bam"]}.')
     if info["bad_sectors"]:
-        lines.append("Read errors: " + ", ".join(
-            f"track {t}: {n} sector{'s' if n > 1 else ''}" for t, n in info["bad_sectors"].items()))
+        items.append("Read errors: " + ", ".join(
+            f"track {t}: {k} sector{'s' if k > 1 else ''}" for t, k in info["bad_sectors"].items()) + ".")
     if info["data_beyond_35"]:
-        lines.append("Data outside any file on track(s) " +
-                     ", ".join(map(str, info["data_beyond_35"])) +
+        items.append("Data outside any file on track(s) " + ", ".join(map(str, info["data_beyond_35"])) +
                      " (loader data or leftovers; kept in the image).")
-    lines += info["problems"]
-    lines += describe_cross_links(info)
-    lines += describe_hidden(info)
+    items += info["problems"]
+    for names in info.get("same_file", []):
+        items.append("Listed twice: " + " and ".join(f'"{x}"' for x in names) + " are one file.")
+    pairs = {}
+    for c in info.get("cross_links", []):
+        who = tuple(dict.fromkeys(c["owners"]))
+        if len(who) > 1:
+            pairs.setdefault(who, []).append(c["sector"])
+    for who, secs in pairs.items():
+        names = [w if w.startswith("(") else f'"{w}"' for w in who]
+        items.append(f"Cross-linked: {', '.join(names[:-1])} and {names[-1]} share {len(secs)} "
+                     f"sector{'s' if len(secs) != 1 else ''} ({_sectors_text(secs)}).")
+    fbu = info.get("free_but_used", [])
+    if fbu:
+        items.append("In use but marked free in the BAM: " + ", ".join(
+            f"{t}/{s_}" + ("" if o.startswith("(") else f' ("{o}")') for (t, s_), o in fbu[:6]) +
+            ("…" if len(fbu) > 6 else "") + ".")
+    hid = info.get("hidden", [])
+    if hid:
+        items.append(f"Data outside the files: {len(hid)} sector{'s' if len(hid) != 1 else ''} "
+                     f"({_sectors_text(hid)}).")
+    lines += [f"• {x}" for x in items]
+    notes = []
+    if info.get("same_file"):
+        notes.append("A file listed twice is a common trick, not damage.")
+    if pairs:
+        notes.append("Cross-linked files affect each other: changing one changes the other, and "
+                     "scratching one frees sectors the other still uses.")
+    if fbu:
+        notes.append("A sector in use but marked free can be taken by the next file written, which "
+                     "makes a new cross-link.")
+    if hid:
+        notes.append("Data outside the files can be a game's or demo's loader data, or left over "
+                     "from a failed write.")
+    if pairs or fbu or hid or info.get("same_file"):
+        notes.append("Rebuild separates cross-linked files, writes a fresh BAM and keeps a file listed "
+                     "twice as one" + (", but it loses data outside the files: copy such a disk with "
+                                       "Read to image and Write image." if hid else "."))
+    if notes:
+        lines += ["", " ".join(notes)]
     return lines
 
 
@@ -3764,7 +3806,7 @@ class DiskMasher(tk.Tk):
                     pbar.stop()
                     pbar.pack_forget()
                     if ok:
-                        _append(f"\nSaved: {out_path}\n" + "".join(f"  {l}\n" for l in report))
+                        _append(f"\nSaved: {out_path}\n\n" + "".join(f"{l}\n" for l in report))
                         prog.title("Read complete")
                         self._set_status(f"Saved {fname}.")
                     else:
@@ -3813,6 +3855,7 @@ class DiskMasher(tk.Tk):
         txt = tk.Text(txt_frame, font=("Menlo", 10), state="disabled",
                       wrap="word", relief="flat", bd=0)
         txt.tag_configure("raw", wrap="none")
+        txt.tag_configure("bullet", lmargin2=tkfont.Font(font=("Menlo", 10)).measure("• "))
         vsb = ttk.Scrollbar(txt_frame, orient="vertical", command=txt.yview)
         txt.configure(yscrollcommand=vsb.set)
         txt.pack(side="left", fill="both", expand=True)
@@ -3841,7 +3884,12 @@ class DiskMasher(tk.Tk):
 
         def _append(text, raw=False):
             txt.configure(state="normal")
-            txt.insert(tk.END, text, ("raw",) if raw else ())
+            if raw:
+                txt.insert(tk.END, text, ("raw",))
+            else:
+                # "• " lines get a hanging indent: wrapped lines start under the text.
+                for line in text.splitlines(keepends=True):
+                    txt.insert(tk.END, line, ("bullet",) if line.startswith("• ") else ())
             txt.see(tk.END)
             txt.configure(state="disabled")
 

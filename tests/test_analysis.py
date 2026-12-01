@@ -133,7 +133,7 @@ class Describe(unittest.TestCase):
         img = make_d64(tracks=40, ext_bam="speed", files=[prg("A", (1, 0), type=0x02)],
                        errors={(2, 0): 5}, raw={(38, 0): b"\x01" * 256})
         lines = d.describe_image(d.analyze_image(img))
-        self.assertEqual(lines[0], "40-track image, 1 file(s).")
+        self.assertEqual(lines[0], "40-track image, 1 file.")
         text = "\n".join(lines)
         for part in ("Extended BAM", "Read errors: track 2: 1 sector",
                      "track(s) 38", '"A": not closed properly'):
