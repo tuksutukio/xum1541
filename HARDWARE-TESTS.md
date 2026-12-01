@@ -173,8 +173,8 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   followed by a write after a reset (no 71), scratch (count 01), Sort and Undo, FB-ify and Undo (FB scratched,
   order back), Rename disk, a full read: 683/683, analysis clean (no cross-links, BAM consistent, no data
   outside the files), every file's data intact, BAM free count = listing (646). 23 of 23 passed.
-- **2026-12-01/02, 1541 alone, write/read-back long run (23:58–00:31, 0.1.29936033):** 10 rounds on a
+- **2026-12-01/02, 1541 alone, write/read-back long run (23:58–00:29, 0.1.29936033):** 10 rounds on a
   sacrificial disk, alternating two images (`diskname_backup.d64`, `crosslink_test2.d64`) so every round changes
   the disk: `write_image_to_disk` then `read_disk_to_file`, all 683 sectors compared. 10 × OK, writes 102 s, reads
-  82–84 s, 0 differing sectors, no stalls. With the 30 reads of 2026-11-26, the 1541 alone has shown no stall in
+  82–84 s, 0 differing sectors, no stalls. With the 30 reads of 2026-11-26/27, the 1541 alone has shown no stall in
   40 full transfers.
