@@ -67,11 +67,16 @@ class ArrangeApp(FakeTools, BusyApp):
         self.errors = []
         self._err = d.messagebox.showerror
         d.messagebox.showerror = lambda *a, **k: self.errors.append(a)
+        # An unexpected question must not wait for a click that never comes: record it, say No.
+        self.questions = []
+        self._yesno = d.messagebox.askyesno
+        d.messagebox.askyesno = lambda *a, **k: self.questions.append(a) or False
         for p in glob.glob(os.path.join(d.DIR_BACKUP_DIR, "*.json")):
             os.remove(p)
 
     def tearDown(self):
         d.messagebox.showerror = self._err
+        d.messagebox.askyesno = self._yesno
         for t in d.threading.enumerate():
             if t is not d.threading.main_thread():
                 t.join(5)

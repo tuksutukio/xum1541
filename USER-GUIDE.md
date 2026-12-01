@@ -180,7 +180,8 @@ Details:
 
 A full read takes about a minute. Afterwards the window lists what's in the image: its files, sectors that couldn't
 be read (they are marked inside the image, in its error table), any data on tracks 36–40 that belongs to no
-file, cross-linked files, and sectors in use that the BAM marks free (see [Rebuild](#rebuild)). If fewer blocks were read than the disk holds, it says how many are missing.
+file, cross-linked files, files listed twice, sectors in use that the BAM marks free, and data outside the files
+(see [Rebuild](#rebuild)). If fewer blocks were read than the disk holds, it says how many are missing.
 
 If the read is cancelled or fails, what was read is kept under a name ending in `-incomplete.d64`, never under the
 name you chose, so a partial image is never mistaken for a good one. A failing disk may not read a second time, so
@@ -316,6 +317,18 @@ one of the files, so check both afterwards. Answering No leaves the disk as it w
 
 **Sectors in use but marked free in the BAM** are how a cross-link starts: the next file written can take such a
 sector. Rebuild writes a fresh BAM; the drive's Validate (`V`) fixes the BAM too.
+
+**One file listed twice:** two directory entries that start at the same sector, with the same type and size, are
+one file under two names, a common trick (for example a `*` entry for a game). That isn't damage, and Rebuild keeps
+them as one file. If the type or size differs, it's treated as a cross-link.
+
+**Not for games and demos with their own loader.** Many games and demos load their parts by track and sector, not
+through the directory, and keep data in sectors no file owns. Rebuild copies only the files in the directory and
+puts them in new places, so such a disk wouldn't work afterwards. If a disk holds data outside its files (sectors
+marked used that no file uses, or data on track 18 outside the directory), Rebuild says so and asks, with **No** as
+the default; the data may also be left over from a failed write. To copy such a disk, use Read to image and Write
+image, which copy every sector as it is. Copy protection that a `.d64` can't hold at all (deliberate errors,
+non-standard tracks) is lost either way.
 
 ## Local files and disk images
 

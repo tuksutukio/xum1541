@@ -207,8 +207,12 @@ def analyze_image(data):
     rewrite this disk), cross_links (sectors claimed by more than one file, or by a file
     and the directory: [{"sector": (t, s), "owners": [names; "(directory)"]}]) and
     free_but_used (sectors in use that the BAM marks free, so the next file written can
-    take them and cross-link: [((t, s), owner)]). Raises ValueError for sizes it doesn't
-    handle (.d71, .d81)."""
+    take them and cross-link: [((t, s), owner)]), same_file (groups of names whose entries
+    start at the same sector: one file listed more than once, a common trick, not a
+    cross-link) and hidden (non-blank sectors no file uses that the BAM marks used, or on
+    track 18 outside the directory: where games and demos keep loader data, or leftovers
+    of a failed write; Rebuild would lose them: [(t, s)]). Raises ValueError for sizes it
+    doesn't handle (.d71, .d81)."""
     sizes = {174848: (35, False), 175531: (35, True), 196608: (40, False), 197376: (40, True)}
     if len(data) not in sizes:
         raise ValueError(f"unsupported image size {len(data)}")
@@ -229,8 +233,9 @@ def analyze_image(data):
         "disk_name": bam[0x90:0xA0].rstrip(b"\xa0").decode("latin-1"),
         "double_sided": bam[3] == 0x80,   # drive-1571-users-guide-1985 p.116
         "ext_bam": None, "files": [], "bad_sectors": {}, "data_beyond_35": [],
-        "problems": [], "cross_links": [], "free_but_used": [],
+        "problems": [], "cross_links": [], "free_but_used": [], "same_file": [], "hidden": [],
     }
+    starts = {}                       # first sector -> names whose entries start there
     owners = {}                       # (t, s) -> [who uses it], in directory order
     # Extended-BAM hint only (layouts not in c64doc; seen: cbmforng -x writes $C0–$D3).
     if any(bam[0xC0:0xD4]):
@@ -285,6 +290,17 @@ def analyze_image(data):
                 continue
             # Follow the data chain.
             ct, cs, chain = e[3], e[4], []
+            # Another entry for the same chain with the same type and size: one file listed
+            # twice (a trick). A different type or size is damage, a cross-link (2026-11-26:
+            # NOTES, SEQ, and USERDATA, USR, both at 2/0 after a failed write).
+            twin = starts.get((ct, cs))
+            if twin and twin["kind"] == kind and twin["blocks"] == f["blocks"]:
+                twin["names"].append(name)
+                f["max_track"] = twin["file"]["max_track"]
+                res["files"].append(f)
+                continue
+            if not twin:
+                starts[(ct, cs)] = {"kind": kind, "blocks": f["blocks"], "names": [name], "file": f}
             while ct != 0:
                 if not valid(ct, cs):
                     f["problem"] = f["problem"] or f"chain points to track {ct} sector {cs}"
@@ -319,6 +335,7 @@ def analyze_image(data):
     for ts, who in sorted(owners.items()):
         if len(who) > 1:
             res["cross_links"].append({"sector": ts, "owners": who})
+    res["same_file"] = [g["names"] for g in starts.values() if len(g["names"]) > 1]
 
     def bam_free(t, s):               # BAM entry of track t at 4*t: count, then a bitmap, 1 = free
         if t > 35:
@@ -329,6 +346,13 @@ def analyze_image(data):
     for ts, who in sorted(owners.items()):
         if bam_free(*ts):
             res["free_but_used"].append((ts, who[0]))
+
+    for t in range(1, min(tracks, 35) + 1):
+        for s in range(SECTORS_PER_TRACK[t - 1]):
+            if (t, s) in owners or is_bad(t, s) or blank(t, s):
+                continue
+            if t == 18 or not bam_free(t, s):
+                res["hidden"].append((t, s))
 
     if res["double_sided"]:
         res["problems"].append("the disk is double-sided (1571); only one side was read")
@@ -352,12 +376,33 @@ def describe_image(info):
                      " (loader data or leftovers; kept in the image).")
     lines += info["problems"]
     lines += describe_cross_links(info)
+    lines += describe_hidden(info)
     return lines
 
 
+def _sectors_text(secs, most=6):
+    return ", ".join(f"{t}/{s}" for t, s in secs[:most]) + ("…" if len(secs) > most else "")
+
+
+def describe_hidden(info):
+    """Lines about data Rebuild would lose: sectors no file uses that hold data."""
+    hid = info.get("hidden", [])
+    if not hid:
+        return []
+    return [f"Data outside the files: {len(hid)} sector{'s hold' if len(hid) != 1 else ' holds'} data that no "
+            f"file in the directory uses ({_sectors_text(hid)}). Games and demos often keep their "
+            f"loader's data like this; it can also be left over from a failed write. Read to image "
+            f"and Write image copy it; Rebuild would lose it."]
+
+
 def describe_cross_links(info):
-    """Lines about cross-linked files and sectors in use that the BAM marks free."""
+    """Lines about cross-linked files, files listed twice, and sectors in use that the BAM
+    marks free."""
     lines, pairs = [], {}
+    for names in info.get("same_file", []):
+        lines.append("Listed more than once: " + " and ".join(f'"{n}"' for n in names) +
+                     " are one file (their entries start at the same sector), a common trick, "
+                     "not damage. Rebuild keeps them as one file.")
     for c in info.get("cross_links", []):
         who = tuple(dict.fromkeys(c["owners"]))      # a file twice on one sector: a loop, reported elsewhere
         if len(who) > 1:
@@ -628,8 +673,11 @@ def rebuild_image(src, out_path):
     so each file is in one piece. Names, type bytes (locked flags too) and the disk name
     and ID are copied byte for byte afterwards, so graphics characters survive c1541's
     ASCII-to-PETSCII name conversion. Every file's data is compared with the original
-    before returning. Returns None or the reason it can't be done (nothing is written to
-    out_path then)."""
+    before returning. A file listed twice (entries starting at the same sector, with the
+    same type and size: analyze_image's same_file) stays one file with two entries; c1541
+    writes a 1-block placeholder for the second, which is then pointed at the first's
+    chain and freed in the BAM. Returns None or the reason it can't be done (nothing is
+    written to out_path then)."""
     if _C1541 is None:
         return "VICE's c1541 wasn't found"
     try:
@@ -646,8 +694,18 @@ def rebuild_image(src, out_path):
     with tempfile.TemporaryDirectory() as tmp:
         build = os.path.join(tmp, "rebuild.d64")
         cmd = [_C1541, "-format", "rebuild,00", "d64", build, "-attach", build]
-        data = []
+        data, twin_of, first = [], {}, {}
         for i, (_, e) in enumerate(entries):
+            key = (e[3], e[4], e[2] & 0x07, e[30] | e[31] << 8)
+            if key in first:                 # one file listed twice: a placeholder for now
+                twin_of[i] = first[key]
+                data.append(data[first[key]])
+                f = os.path.join(tmp, f"{i:03d}.bin")
+                with open(f, "wb") as fh:
+                    fh.write(b"\x00")
+                cmd += ["-write", f, f"f{i:03d}"]
+                continue
+            first[key] = i
             try:
                 data.append(image_file_data(src, e[3], e[4]))
             except ValueError as err:
@@ -674,6 +732,15 @@ def rebuild_image(src, out_path):
         for (o, _), (_, e) in zip(built, entries):
             new[o + 2] = e[2]                                       # type byte, flags
             new[o + 5:o + 21] = e[5:21]                             # the name, raw
+        for i, j in twin_of.items():
+            o, oj = built[i][0], built[j][0]
+            pt, ps = new[o + 3], new[o + 4]                         # the placeholder's block
+            new[o + 3:o + 5] = new[oj + 3:oj + 5]                   # same chain as the first
+            new[o + 30:o + 32] = new[oj + 30:oj + 32]               # same block count
+            b = bam + 4 * pt
+            new[b + 1 + ps // 8] |= 1 << (ps % 8)                   # placeholder block free
+            new[b] += 1
+            new[_blk(pt, ps) * 256:_blk(pt, ps) * 256 + 256] = bytes(256)   # and blank
         for (_, b), (_, e), d in zip(_listed_entries(new), entries, data):
             if b[2] != e[2] or b[5:21] != e[5:21] or image_file_data(new, b[3], b[4]) != d:
                 return "the rebuilt image doesn't match the original (checked before writing)"
@@ -4631,26 +4698,52 @@ class DiskMasher(tk.Tk):
                                   "Refresh and try again.")
                     return
 
-                links = describe_cross_links({"cross_links": info["cross_links"]})
-                if links:
-                    # Ask first (Antti, 2026-11-27: detect, report, and Rebuild asks).
+                def ask(title, text, default="yes"):
+                    """A yes/no question on the Tk thread; None if cancelled meanwhile."""
                     answer, asked = [False], threading.Event()
 
-                    def ask():
+                    def _ask():
                         try:
-                            answer[0] = messagebox.askyesno(
-                                "Cross-linked files",
-                                "\n\n".join(links) + "\n\nRebuild will give each file its own copy of "
-                                "the shared sectors, so the files no longer affect each other. The "
-                                "shared data most likely belonged to only one of them; check both "
-                                "files afterwards.\n\nGo on with Rebuild?", icon="warning")
+                            answer[0] = messagebox.askyesno(title, text, icon="warning", default=default)
                         finally:
                             asked.set()
-                    self.after(0, ask)
+                    self.after(0, _ask)
                     while not asked.wait(0.2):
                         if cancel_event.is_set():
-                            return
-                    if not answer[0]:
+                            return None
+                    return answer[0]
+
+                if info["problems"]:          # refused below anyway: ask nothing first
+                    hidden = []
+                else:
+                    hidden = describe_hidden(info)
+                if hidden:
+                    # Games and demos keep loader data outside the files and load it by
+                    # track and sector (Antti, 2026-12-01): Rebuild would lose it and move
+                    # every file. No is the default.
+                    a = ask("Data outside the files", hidden[0] + "\n\nRebuild copies only the files in "
+                            "the directory and puts them in new places. If this disk has its own loader "
+                            "(most games and demos), the rebuilt disk won't work: copy it with Read to "
+                            "image and Write image instead.\n\nRebuild anyway and lose that data?",
+                            default="no")
+                    if a is None:
+                        return
+                    if not a:
+                        o["error"] = "Rebuild stopped: the disk has data outside its files."
+                        o["declined"] = True
+                        return
+                    o["dropped"] = len(info["hidden"])
+                links = [] if info["problems"] else describe_cross_links({"cross_links": info["cross_links"]})
+                if links:
+                    # Ask first (Antti, 2026-11-27: detect, report, and Rebuild asks).
+                    a = ask("Cross-linked files",
+                            "\n\n".join(links) + "\n\nRebuild will give each file its own copy of "
+                            "the shared sectors, so the files no longer affect each other. The "
+                            "shared data most likely belonged to only one of them; check both "
+                            "files afterwards.\n\nGo on with Rebuild?")
+                    if a is None:
+                        return
+                    if not a:
                         o["error"] = "Rebuild stopped: the cross-linked files were left as they are."
                         o["declined"] = True
                         return
@@ -4713,7 +4806,8 @@ class DiskMasher(tk.Tk):
                                   f"differ ({', '.join(bad[:8])}{'…' if len(bad) > 8 else ''}).")
                     return
                 o["msg"] = "Rebuild done: every sector written and read back identical." + (
-                    " Cross-linked files now have their own copies; check them." if o.get("separated") else "")
+                    " Cross-linked files now have their own copies; check them." if o.get("separated") else "") + (
+                    f" {o['dropped']} sector(s) of data outside the files were left out." if o.get("dropped") else "")
             except Exception as e:
                 o["error"] = f"Unexpected error: {e}"
             finally:
