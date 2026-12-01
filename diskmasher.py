@@ -2627,8 +2627,8 @@ class CbmDirPane(ttk.Frame):
         disk_menu.add_command(label="Rebuild…", command=lambda: self.event_generate("<<RebuildRequest>>"))
         disk_menu.add_command(label="Undo Sort / FB-ify / Make first…",
                               command=lambda: self.event_generate("<<UndoRequest>>"))
+        disk_menu.add_separator()       # above: rearranging; below: whole-disk checks and wipes
         disk_menu.add_command(label="Check health…", command=lambda: self.event_generate("<<HealthRequest>>"))
-        disk_menu.add_separator()
         disk_menu.add_command(label="Erase…",   command=lambda: self.event_generate("<<EraseRequest>>"))
         disk_btn["menu"] = disk_menu
         disk_btn.pack(side="right", padx=2, pady=2)
