@@ -13,6 +13,7 @@ import pty
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -106,6 +107,40 @@ def log_cmd(cmd, started, outcome, output=""):
     tail  = " | ".join(lines[-3:])
     log_event(f"{' '.join(map(str, cmd))}  [{time.monotonic() - started:.1f}s, {outcome}]"
               + (f"  {tail}" if tail else ""))
+
+
+# --- Version (the scheme of ivt's ivt_version.py, Antti 2026-10-21; for Diskmasher 2026-12-01) ---
+
+VERSION = "0.1"     # major.minor by hand: the minor up for a new feature, 1.0 when Antti says so
+# What the running program is made of: a commit touching any of these changes the version.
+PROGRAM_FILES = ["diskmasher.py", "drive", "fb"]
+
+
+def _git(root, *args):
+    try:
+        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def program_version(root=_HERE, files=PROGRAM_FILES):
+    """{"version", "commit", "changes", "time", "text"}, e.g. text "0.1.29895123 (56a9b72)":
+    VERSION, then the minutes since 1970 (UTC) at the last commit that changed the program
+    files (sortable; a commit of docs or tests leaves it alone; read from git at start, as a
+    commit can't hold its own id), then that commit's short id, with "+changes" when the
+    program files differ from it. Relies on main's history never being rewritten (no rebase
+    or force-push). Everything "unknown" outside a git checkout or without git."""
+    out = _git(root, "log", "-1", "--first-parent", "--format=%ct %h", "--", *files)
+    if not out:
+        return {"version": "unknown", "commit": "unknown", "changes": False, "time": None,
+                "text": "unknown"}
+    ct, commit = out.split()
+    changes = bool(_git(root, "status", "--porcelain", "--", *files))
+    version = f"{VERSION}.{int(ct) // 60}"
+    return {"version": version, "commit": commit, "changes": changes,
+            "time": time.strftime("%d.%m.%Y %H:%M", time.localtime(int(ct))),
+            "text": f"{version} ({commit}{'+changes' if changes else ''})"}
 
 
 # --- Disk image analysis (pure functions on image bytes; no drive access) ---
@@ -2306,6 +2341,9 @@ class DiskMasher(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Diskmasher")
+        self.version = program_version()
+        log_event(f"--- Diskmasher {self.version['text']} started")
+        self._build_menubar()
         # One drive operation at a time: _start_op counts running operations; while any
         # runs, the drive menus and Write are disabled and a refresh waits for the end.
         self._ops = 0
@@ -2348,6 +2386,32 @@ class DiskMasher(tk.Tk):
     STARTUP_CLOSING = "You use Diskmasher at your own risk."
     STARTUP_WARNING = "\n\n".join(STARTUP_PARAGRAPHS + ("\n".join("• " + b for b in STARTUP_BULLETS),
                                                         STARTUP_CLOSING))
+
+    def _build_menubar(self):
+        """The macOS menu bar: Help → About Diskmasher. The drive and file menus stay in the
+        window. The app menu's own About item opens the same dialog (tkAboutDialog)."""
+        menubar = tk.Menu(self)
+        help_menu = tk.Menu(menubar, name="help", tearoff=False)
+        help_menu.add_command(label="About Diskmasher", command=self._show_about)
+        menubar.add_cascade(label="Help", menu=help_menu)
+        self.configure(menu=menubar)
+        try:
+            self.createcommand("tkAboutDialog", self._show_about)
+        except tk.TclError:
+            pass
+
+    def about_text(self):
+        v = self.version
+        lines = [f"Version {v['text']}"]
+        if v["time"]:
+            lines.append(f"Program last changed {v['time']}" +
+                         (", with uncommitted changes on top" if v["changes"] else ""))
+        lines.append(f"Python {sys.version.split()[0]}, Tk {self.tk.call('info', 'patchlevel')}")
+        lines.append(f"Running from {_HERE}")
+        return "\n".join(lines)
+
+    def _show_about(self):
+        messagebox.showinfo("About Diskmasher", "Diskmasher", detail=self.about_text(), parent=self)
 
     def _show_startup_warning(self):
         """The warning about old media at start-up, until "Don't show again" is ticked
