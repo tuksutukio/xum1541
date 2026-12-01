@@ -64,7 +64,10 @@ class Detect(unittest.TestCase):
     def test_report_includes_it(self):
         img = make_d64(files=[dict(name="A", sectors=[(1, 0), (2, 0)]),
                               dict(name="B", sectors=[(3, 0), (2, 0)])])
-        self.assertTrue(any(l.startswith("Cross-linked:") for l in d.describe_image(d.analyze_image(img))))
+        lines = d.describe_image(d.analyze_image(img))
+        self.assertIn('• Cross-linked: "A" and "B" share 1 sector (2/0).', lines)
+        self.assertIn("", lines)                                  # then the explanation
+        self.assertTrue(lines[-1].startswith("Cross-linked files affect each other"))
 
 
 class SameFileAndHidden(unittest.TestCase):
