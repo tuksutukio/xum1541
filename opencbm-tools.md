@@ -180,6 +180,16 @@ cbmforng [OPTIONS] DRIVE NAME,ID
   re-calibrated, though the listing right after the format showed the new `DISKNAME,01`); tracks 24–30 then had
   errors on their last sector. Reconstructed from the log; cbmforng's stepping wasn't checked. Diskmasher no
   longer offers `-n`.
+  Pete (ChatGPT, 2026-12-02), distilled; web-sourced, not checked by us: a Lemon64 thread ("Open CBM disk write
+  errors", forum user reodor, 2024-06-12; lemon64.com/forum/viewtopic.php?t=84838) reports that formats with `-n`
+  right after power-on failed while the same disks formatted fine without it; that with `-n` the formatter can
+  start at a wrong physical track, hit the inner stop, and write track numbers that don't match their place; and
+  that moving the head between attempts changed the results. OpenCBM's docs only warn about misaligned drives
+  (and show a 40-track example with `-n`). This corroborates our 01.12. case (head left on 18). His hypotheses,
+  unproven: the formatter's own verify may pass on misplaced tracks (our case fits: OK, and the listing showed
+  the new name until a reset), and a failed `-n` format says nothing about the disk. So a disk once rejected
+  after a `-n` format deserves a second chance (two "bad" flippy sides read perfectly after a bumped format,
+  2026-12-02). Unchecked: cbmforng's drive code (OpenCBM on GitHub), and whether cbmformat differs.
 - `-r, --retries N` — retry count on error
 - `-c, --clear` — demagnetize first (recommended for new/blank disks)
 - `-v, --verify` — verify each track after writing
