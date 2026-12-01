@@ -2254,10 +2254,7 @@ class FilesystemPane(ttk.Frame):
         dlg.transient(self)
         dlg.grab_set()
         _take_focus(dlg)
-        self.update_idletasks()
-        x = self.winfo_rootx() + 40
-        y = self.winfo_rooty() + 40
-        dlg.geometry(f"480x340+{x}+{y}")
+        dlg.geometry("480x340")      # placed by _center_dialog
 
         ttk.Button(dlg, text="Close", command=dlg.destroy).pack(side="bottom", pady=6)
 
@@ -2358,10 +2355,7 @@ class FilesystemPane(ttk.Frame):
         dlg.transient(self)
         dlg.grab_set()
         _take_focus(dlg)
-        self.update_idletasks()
-        x = self.winfo_rootx() + self.winfo_width()  // 2 - 160
-        y = self.winfo_rooty() + self.winfo_height() // 2 - 40
-        dlg.geometry(f"320x80+{x}+{y}")
+        dlg.geometry("320x80")      # placed by _center_dialog
         ttk.Label(dlg, text="Folder name:", padding=(12, 10)).pack(side="left")
         name_var = tk.StringVar()
         entry = ttk.Entry(dlg, textvariable=name_var, width=20)
@@ -2778,6 +2772,9 @@ class DiskMasher(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Diskmasher")
+        # Every dialog opens centered on the main window (Antti, 2026-12-01: they opened at
+        # different places). One rule for all, nothing remembered per kind.
+        self.bind_class("Toplevel", "<Map>", self._center_dialog, add="+")
         self.version = program_version()
         log_event(f"--- Diskmasher {self.version['text']} started")
         self._build_menubar()
@@ -2823,6 +2820,23 @@ class DiskMasher(tk.Tk):
     STARTUP_CLOSING = "You use Diskmasher at your own risk."
     STARTUP_WARNING = "\n\n".join(STARTUP_PARAGRAPHS + ("\n".join("• " + b for b in STARTUP_BULLETS),
                                                         STARTUP_CLOSING))
+
+    def _center_dialog(self, event):
+        """Center a Toplevel on the main window the first time it's shown."""
+        w = event.widget
+        if not isinstance(w, tk.Toplevel) or getattr(w, "_centered", False):
+            return
+        w._centered = True
+        try:
+            w.update_idletasks()
+            ww, wh = w.winfo_width(), w.winfo_height()
+            x = self.winfo_rootx() + (self.winfo_width() - ww) // 2
+            y = self.winfo_rooty() + (self.winfo_height() - wh) // 2
+            x = max(0, min(x, w.winfo_screenwidth() - ww))
+            y = max(0, min(y, w.winfo_screenheight() - wh))
+            w.geometry(f"+{x}+{y}")
+        except tk.TclError:
+            pass
 
     def _build_menubar(self):
         """The macOS menu bar: Help → About Diskmasher. The drive and file menus stay in the
@@ -3092,10 +3106,7 @@ class DiskMasher(tk.Tk):
         dlg.resizable(False, False)
         dlg.transient(self)
         dlg.protocol("WM_DELETE_WINDOW", lambda: None)
-        self.update_idletasks()
-        x = self.winfo_x() + self.winfo_width()  // 2 - 160
-        y = self.winfo_y() + self.winfo_height() // 2 - 45
-        dlg.geometry(f"320x90+{x}+{y}")
+        dlg.geometry("320x90")      # placed by _center_dialog
         ttk.Label(dlg, text=message, padding=(16, 12)).pack()
         pb = ttk.Progressbar(dlg, mode="indeterminate", length=280)
         pb.pack(padx=16, pady=(0, 12))
@@ -3120,10 +3131,7 @@ class DiskMasher(tk.Tk):
         dlg.resizable(False, False)
         dlg.transient(self)
         dlg.protocol("WM_DELETE_WINDOW", lambda: None)
-        self.update_idletasks()
-        x = self.winfo_x() + self.winfo_width()  // 2 - 220
-        y = self.winfo_y() + self.winfo_height() // 2 - 80
-        dlg.geometry(f"440x160+{x}+{y}")
+        dlg.geometry("440x160")      # placed by _center_dialog
 
         detail_var = tk.StringVar(value="")
         msg_var    = tk.StringVar(value=message)
