@@ -161,12 +161,18 @@ class OnTheDrive(FakeTools):
         self.assertEqual(_bytes(self.image), self.original)
         self.assertTrue(os.path.isfile(backup))
 
-    def test_restore_undoes_a_sort(self):
+    def test_undo_undoes_a_sort(self):
         listing = self.disk([f("C", 1), f("B", 2), f("A", 3)])
         ok, _, backup = self.sort(listing)
         self.assertTrue(ok)
-        self.assertIsNone(d.restore_directory_backup(backup))
+        now = [(x["blocks"], x["name"].lower(), "prg") for x in d.analyze_image(_bytes(self.image))["files"]]
+        ok, msg = d.undo_rearrange(now)
+        self.assertTrue(ok, msg)
+        self.assertEqual(msg, "Undone: the old order is back.")
         self.assertEqual(_bytes(self.image), self.original)
+        ok, msg = d.undo_rearrange(listing)                      # once is enough
+        self.assertFalse(ok)
+        self.assertIn("nothing to undo", msg)
 
     def test_two_rewrites_in_one_second_keep_both_backups(self):
         listing = self.disk([f("C", 1), f("B", 2), f("A", 3)])

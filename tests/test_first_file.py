@@ -2,6 +2,7 @@
 only the directory changes, only changed sectors are written, and nothing is written when
 a check fails."""
 import glob
+import json
 import os
 
 from _common import FakeTools, _bytes, d, make_d64
@@ -111,17 +112,37 @@ class FirstFile(FakeTools):
         self.assertTrue(d.move_to_first_slot(1, listing)[0])
         self.assertEqual(self.names()[0], "LOCKED")
 
-    def test_restore_backup(self):
+    def test_undo(self):
         listing = self.disk([prg("A", 1, 0), prg("B", 2, 0), prg("C", 3, 0)])
         ok, _, backup = d.move_to_first_slot(2, listing)
         self.assertTrue(ok)
         self.assertNotEqual(_bytes(self.image), self.original)
-        self.assertIsNone(d.restore_directory_backup(backup))
+        self.assertEqual(json.load(open(backup))["op"], "make first")
+        ok, msg = d.undo_rearrange([listing[2], listing[0], listing[1]])
+        self.assertTrue(ok, msg)
         self.assertEqual(_bytes(self.image), self.original)
 
-    def test_restore_refuses_another_disk(self):
+    def test_undo_finds_nothing_for_another_disk(self):
         listing = self.disk([prg("A", 1, 0), prg("B", 2, 0)])
-        _, _, backup = d.move_to_first_slot(1, listing)
+        d.move_to_first_slot(1, listing)
         other = self.write_file("other.d64", make_d64(name="OTHER"))
         self.scenario(disk=other)
-        self.assertIn("different disk", d.restore_directory_backup(backup))
+        ok, msg = d.undo_rearrange([])
+        self.assertFalse(ok)
+        self.assertIn("no Sort, FB-ify or Make first of this disk", msg)
+
+    def test_undo_refuses_a_changed_disk(self):
+        listing = self.disk([prg("A", 1, 0), prg("B", 2, 0), prg("C", 3, 0)])
+        d.move_to_first_slot(2, listing)
+        img = bytearray(_bytes(self.image))                     # B scratched since
+        o = d._blk(18, 1) * 256
+        k = next(k for k in range(8) if img[o + 32 * k + 5:o + 32 * k + 6] == b"B")
+        img[o + 32 * k + 2] = 0
+        with open(self.image, "wb") as fh:
+            fh.write(img)
+        before = bytes(img)
+        ok, msg = d.undo_rearrange([listing[2], listing[0]])
+        self.assertFalse(ok)
+        self.assertIn("not on the disk any more: B", msg)
+        self.assertIn("nothing was done", msg)
+        self.assertEqual(_bytes(self.image), before)

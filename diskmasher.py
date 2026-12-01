@@ -1269,8 +1269,64 @@ def reorder_directory(sectors, order):
     return [bytes(sec) for sec in new]
 
 
+def _read_directory(tmp, proc_store=None, cancel_event=None):
+    """Bump, seek 18 (the drive learns the disk ID), read 18/0 and the directory chain from
+    18/1 with sector jobs. Returns (bam, [(t, s, data)], None) or (None, None, error);
+    error "cancelled" after a Cancel."""
+    def cancelled():
+        return cancel_event is not None and cancel_event.is_set()
+    ok = (_drive_mem_write(_HDR2, bytes([1, 0]), tmp, proc_store, cancel_event)
+          and _drive_job(0xC0, tmp, proc_store, cancel_event) == 0x01
+          and _drive_mem_write(_HDR2, bytes([18, 0]), tmp, proc_store, cancel_event))
+    r = _drive_job(0xB0, tmp, proc_store, cancel_event) if ok else None
+    if cancelled():
+        return None, None, "cancelled"
+    if r != 0x01:
+        return None, None, f"can't find track 18: {_job_error(r)}"
+    bam, err = _read_sector(18, 0, tmp, proc_store, cancel_event)
+    if err:
+        return None, None, ("cancelled" if cancelled() else f"reading 18/0: {err}")
+    sectors, t, s = [], 18, 1
+    while t:
+        if t != 18 or s >= 19 or any(x[1] == s for x in sectors) or len(sectors) >= 18:
+            return None, None, "the directory chain is broken; nothing was changed"
+        data, err = _read_sector(t, s, tmp, proc_store, cancel_event)
+        if err:
+            return None, None, ("cancelled" if cancelled() else f"reading 18/{s}: {err}")
+        sectors.append((t, s, data))
+        t, s = data[0], data[1]
+    return bam, sectors, None
+
+
+def _save_dir_backup(bam, sectors, what, meta=None):
+    """Save the directory sectors (as read, before a rewrite) to DIR_BACKUP_DIR; returns the
+    path. meta: see rewrite_directory."""
+    os.makedirs(DIR_BACKUP_DIR, exist_ok=True)
+    disk = re.sub(r'[^a-z0-9_-]+', "_", bam[0x90:0xA0].rstrip(b"\xa0")
+                  .decode("latin-1").lower()).strip("_") or "disk"
+    backup = os.path.join(DIR_BACKUP_DIR, f"{disk}-{time.strftime('%Y%m%d-%H%M%S')}.json")
+    n = 2
+    while os.path.exists(backup):             # two rewrites in the same second
+        backup = backup.rsplit(".", 1)[0].rsplit("~", 1)[0] + f"~{n}.json"
+        n += 1
+    with open(backup, "w") as f:
+        json.dump({"drive": DRIVE, "disk_name": bam[0x90:0xA0].hex(),
+                   "disk_id": bam[0xA2:0xA4].hex(), "made": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "note": f"original directory sectors before: {what}; Disk → Undo uses it",
+                   **(meta or {}),
+                   "sectors": {f"{t}/{s}": data.hex() for t, s, data in sectors}}, f, indent=1)
+    log_event(f"--- directory backup: {backup}")
+    return backup
+
+
+def _listed_bodies(sectors):
+    """The listed entries' 30-byte bodies (type byte not 0), in directory order."""
+    return [bytes(data[32 * k + 2:32 * k + 32]) for _, _, data in sectors for k in range(8)
+            if data[32 * k + 2] != 0]
+
+
 def rewrite_directory(listing, choose, what, on_step=None, proc_store=None, cancel_event=None,
-                      enter_critical=None):
+                      enter_critical=None, meta=None):
     """Rewrite the directory on the disk in DRIVE in a new order; file data and the BAM are
     not touched. The engine of Make first, Sort and FB-ify.
 
@@ -1282,6 +1338,9 @@ def rewrite_directory(listing, choose, what, on_step=None, proc_store=None, canc
     Steps: reset, bump + seek 18 (the drive learns the disk ID), read the chain from 18/1,
     check, save the original sectors to DIR_BACKUP_DIR, write only the changed sectors
     (enter_critical() is called first and turns Cancel off), read them back, `I`.
+    meta: extra fields for the backup, for undo_rearrange: "op" ("sort", "fb-ify", "make
+    first", "undo") and for FB-ify "added" (the FB files' names) and "replaced" (an older
+    FB was scratched first).
     Returns (ok, message, backup): message is None when it worked (the caller words it),
     "unchanged" when the directory is already in that order (nothing written)."""
     def step(text):
@@ -1307,30 +1366,10 @@ def rewrite_directory(listing, choose, what, on_step=None, proc_store=None, canc
 
     with tempfile.TemporaryDirectory() as tmp:
         step("Reading the directory…")
-        ok = (_drive_mem_write(_HDR2, bytes([1, 0]), tmp, proc_store, cancel_event)
-              and _drive_job(0xC0, tmp, proc_store, cancel_event) == 0x01
-              and _drive_mem_write(_HDR2, bytes([18, 0]), tmp, proc_store, cancel_event))
-        r = _drive_job(0xB0, tmp, proc_store, cancel_event) if ok else None
-        if cancelled():
-            return False, "cancelled", None
-        if r != 0x01:
-            return False, f"can't find track 18: {_job_error(r)}", None
-        bam, err = _read_sector(18, 0, tmp, proc_store, cancel_event)
+        bam, sectors, err = _read_directory(tmp, proc_store, cancel_event)
         if err:
-            return False, ("cancelled" if cancelled() else f"reading 18/0: {err}"), None
-
-        sectors, t, s = [], 18, 1
-        while t:
-            if t != 18 or s >= 19 or any(x[1] == s for x in sectors) or len(sectors) >= 18:
-                return False, "the directory chain is broken; nothing was changed", None
-            data, err = _read_sector(t, s, tmp, proc_store, cancel_event)
-            if err:
-                return False, ("cancelled" if cancelled() else f"reading 18/{s}: {err}"), None
-            sectors.append((t, s, data))
-            t, s = data[0], data[1]
-
-        bodies = [data[32 * k + 2:32 * k + 32] for _, _, data in sectors for k in range(8)
-                  if data[32 * k + 2] != 0]
+            return False, err, None
+        bodies = _listed_bodies(sectors)
         same = len(bodies) == len(listing) and all(
             (b[28] | (b[29] << 8)) == blocks and
             _petscii_key(_entry_name(b)) == _petscii_key(name.encode("latin-1", "replace"))
@@ -1344,27 +1383,16 @@ def rewrite_directory(listing, choose, what, on_step=None, proc_store=None, canc
         new = reorder_directory([data for _, _, data in sectors], order)
         changed = [i for i in range(len(sectors)) if new[i] != sectors[i][2]]
         if not changed:
-            return True, "unchanged", None
+            # FB-ify on a disk where FB lands first anyway still added files: keep a backup
+            # so Undo can remove them.
+            return True, "unchanged", (_save_dir_backup(bam, sectors, what, meta)
+                                       if meta and meta.get("added") else None)
 
         # From here on Cancel is off (enter_critical, from the task dialog): a directory
         # must never be left half rewritten.
         if cancelled() or (enter_critical is not None and not enter_critical()):
             return False, "cancelled", None
-        os.makedirs(DIR_BACKUP_DIR, exist_ok=True)
-        disk = re.sub(r'[^a-z0-9_-]+', "_", bam[0x90:0xA0].rstrip(b"\xa0")
-                      .decode("latin-1").lower()).strip("_") or "disk"
-        backup = os.path.join(DIR_BACKUP_DIR, f"{disk}-{time.strftime('%Y%m%d-%H%M%S')}.json")
-        n = 2
-        while os.path.exists(backup):         # two rewrites in the same second
-            backup = backup.rsplit(".", 1)[0].rsplit("~", 1)[0] + f"~{n}.json"
-            n += 1
-        with open(backup, "w") as f:
-            json.dump({"drive": DRIVE, "disk_name": bam[0x90:0xA0].hex(),
-                       "disk_id": bam[0xA2:0xA4].hex(), "made": time.strftime("%Y-%m-%d %H:%M:%S"),
-                       "note": f"original directory sectors before: {what}; restore with "
-                               "restore_directory_backup()",
-                       "sectors": {f"{t}/{s}": data.hex() for t, s, data in sectors}}, f, indent=1)
-        log_event(f"--- directory backup: {backup}")
+        backup = _save_dir_backup(bam, sectors, what, meta)
 
         step("Writing the directory…")
         for i in changed:                     # not cancellable: never leave half a directory
@@ -1407,35 +1435,138 @@ def move_to_first_slot(index, listing, on_step=None, proc_store=None, cancel_eve
 
     ok, msg, backup = rewrite_directory(listing, choose, f"move listed file {index} to the "
                                         "first directory slot", on_step, proc_store,
-                                        cancel_event, enter_critical)
+                                        cancel_event, enter_critical, meta={"op": "make first"})
     if ok:
         msg = f'"{picked["name"]}" is now the first file: LOAD"*" loads it'
     return ok, msg, backup
 
 
-def restore_directory_backup(path):
-    """Write a directory backup from move_to_first_slot back to the disk in the drive
-    (DRIVE). Checks the disk name and ID first. Returns None or error text."""
-    with open(path) as f:
-        b = json.load(f)
+def _backup_bodies(b):
+    """The listed entries' bodies of a directory backup, in its directory order."""
+    secs, out, t, s = b["sectors"], [], 18, 1
+    while t and f"{t}/{s}" in secs:
+        data = bytes.fromhex(secs[f"{t}/{s}"])
+        out += _listed_bodies([(t, s, data)])
+        t, s = data[0], data[1]
+    return out
+
+
+def last_backup(name_key, id_key):
+    """(path, backup dict) of the newest directory backup for a disk, or (None, None).
+    name_key, id_key: _petscii_key of the disk name and ID (raw BAM bytes or cbmctrl text
+    both work). Undo's own backups don't count: undoing an undo isn't offered."""
+    best = (None, None)
+    for path in glob.glob(os.path.join(DIR_BACKUP_DIR, "*.json")):
+        try:
+            with open(path) as f:
+                b = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if b.get("op") == "undo":
+            continue
+        if (_petscii_key(bytes.fromhex(b.get("disk_name", ""))) != name_key or
+                _petscii_key(bytes.fromhex(b.get("disk_id", ""))) != id_key):
+            continue
+        if best[1] is None or (b.get("made", ""), path) > (best[1].get("made", ""), best[0]):
+            best = (path, b)
+    return best
+
+
+def describe_backup(b):
+    """A sentence about what undoing this backup does."""
+    op = b.get("op")
+    what = {"sort": "Sort", "fb-ify": "FB-ify", "make first": "Make first"}.get(op, "a rearrange")
+    text = f"{what} on {b.get('made', '?')}: undo puts the files back in their order from before"
+    if b.get("added"):
+        text += " and removes " + ", ".join(f'"{n}"' for n in b["added"])
+        if b.get("replaced"):
+            text += (". The FB that was there before was replaced and can't be brought back: "
+                     "FB-ify again if you want one")
+    return text + "."
+
+
+def undo_rearrange(listing, on_step=None, proc_store=None, cancel_event=None, enter_critical=None):
+    """Disk → Undo: put the directory back in its order from before the last Sort, FB-ify or
+    Make first, and remove the FB files FB-ify added (Antti, 2026-12-01). Never writes old
+    bytes back: it checks that the disk holds exactly the entries the backup knew (names,
+    types, start sectors, sizes; file data doesn't matter, as the entries still point
+    where they did), scratches the added FB files, then reorders the current entries with
+    rewrite_directory. If anything else changed since (a file saved, scratched or
+    replaced), it refuses: an old directory would point at freed or reused sectors, which
+    makes cross-links. Returns (ok, message)."""
+    def step(text):
+        if on_step:
+            on_step(text)
+
+    def cancelled():
+        return cancel_event is not None and cancel_event.is_set()
+
+    step("Preparing the drive…")
     reset_and_settle()
+    if cancelled():
+        return False, "cancelled"
     with tempfile.TemporaryDirectory() as tmp:
-        if not (_drive_mem_write(_HDR2, bytes([1, 0]), tmp) and _drive_job(0xC0, tmp) == 0x01
-                and _drive_mem_write(_HDR2, bytes([18, 0]), tmp) and _drive_job(0xB0, tmp) == 0x01):
-            return "can't find track 18"
-        bam, err = _read_sector(18, 0, tmp)
-        if err:
-            return f"reading 18/0: {err}"
-        if bam[0x90:0xA0].hex() != b["disk_name"] or bam[0xA2:0xA4].hex() != b["disk_id"]:
-            return "this backup is from a different disk (name or ID differs)"
-        for ts, hexdata in b["sectors"].items():
-            t, s = map(int, ts.split("/"))
-            err = _write_sector(t, s, bytes.fromhex(hexdata), tmp)
-            if err:
-                return f"writing {ts}: {err}"
-    _run_bounded(["cbmctrl", "command", DRIVE, "I"], 10)
-    drive_status()
-    return None
+        step("Reading the directory…")
+        bam, sectors, err = _read_directory(tmp, proc_store, cancel_event)
+    if err:
+        return False, err
+    path, b = last_backup(_petscii_key(bam[0x90:0xA0]), _petscii_key(bam[0xA2:0xA4]))
+    if not b:
+        return False, "there is no Sort, FB-ify or Make first of this disk to undo"
+    now, then = _listed_bodies(sectors), _backup_bodies(b)
+    added = {n.upper().encode("latin-1") for n in b.get("added", [])}
+    target = [x for x in then if _entry_name(x) not in added]
+    if sorted(now) == sorted(target):       # the added files are gone (or there were none)
+        if now == target:
+            return False, "the directory is already in its order from before: nothing to undo"
+        remove = False
+    elif sorted(now) == sorted(then):       # as the backup left it, FB files still there
+        remove = bool(added)
+    else:
+        names_then = {_entry_name(x).decode("latin-1") for x in then}
+        names_now = {_entry_name(x).decode("latin-1") for x in now}
+        gone, new = sorted(names_then - names_now), sorted(names_now - names_then)
+        why = "; ".join(p for p in (
+            ("not on the disk any more: " + ", ".join(gone)) if gone else "",
+            ("new on the disk: " + ", ".join(new)) if new else "",
+            "files were rewritten or moved" if not gone and not new else "") if p)
+        return False, ("the disk has changed since (" + why + "). Undo would bring back an old "
+                       "directory that points at sectors in use by other files, so nothing was done")
+    removed = []
+    if remove:
+        step("Removing " + ", ".join(sorted(n.decode("latin-1") for n in added)) + "…")
+        for name in sorted(added):
+            if cancelled():
+                return False, "cancelled"
+            _run_bounded(["cbmctrl", "command", DRIVE, "S0:" + name.decode("latin-1")], 30)
+            code, st = drive_status()
+            if code != 1:
+                return False, f"removing {name.decode('latin-1')} failed (drive status: {st})"
+            removed.append(name.decode("latin-1"))
+        reset_and_settle()
+        raw = cbm_dir(DRIVE)
+        if raw.startswith("Error"):
+            return False, f"reading the directory after removing FB failed: {raw}"
+        _, _, listing, _ = parse_cbm_dir(raw)
+
+    def choose(bodies):
+        left, order = list(range(len(bodies))), []
+        for x in target:
+            i = next((i for i in left if bodies[i] == x), None)
+            if i is None:
+                return None, "the directory changed while undoing"
+            left.remove(i)
+            order.append(i)
+        return (order + left), None
+    ok, msg, _ = rewrite_directory(listing, choose, f"undo ({b.get('op', 'rearrange')} of {b.get('made')})",
+                                   on_step, proc_store, cancel_event, enter_critical,
+                                   meta={"op": "undo", "undid": os.path.basename(path)})
+    if not ok:
+        return False, msg + (f" ({', '.join(removed)} already removed)" if removed else "")
+    parts = (["the old order is back"] if msg != "unchanged" else []) + \
+            ([f"removed {', '.join(removed)}"] if removed else [])
+    return True, "Undone: " + " and ".join(parts or ["nothing needed changing"]) + "." + (
+        " The FB replaced back then can't be brought back." if b.get("replaced") and removed else "")
 
 
 def _copy_to_clipboard(widget, lines, what):
@@ -2378,6 +2509,8 @@ class CbmDirPane(ttk.Frame):
         disk_menu.add_command(label="FB-ify…",  command=lambda: self.event_generate("<<FBifyRequest>>"))
         disk_menu.add_command(label="Sort…",    command=lambda: self.event_generate("<<SortRequest>>"))
         disk_menu.add_command(label="Rebuild…", command=lambda: self.event_generate("<<RebuildRequest>>"))
+        disk_menu.add_command(label="Undo Sort / FB-ify / Make first…",
+                              command=lambda: self.event_generate("<<UndoRequest>>"))
         disk_menu.add_command(label="Check health…", command=lambda: self.event_generate("<<HealthRequest>>"))
         disk_menu.add_separator()
         disk_menu.add_command(label="Erase…",   command=lambda: self.event_generate("<<EraseRequest>>"))
@@ -2677,6 +2810,7 @@ class DiskMasher(tk.Tk):
         self.cbm_pane.bind("<<RebuildRequest>>",  self._when_free(self._rebuild_disk))
         self.cbm_pane.bind("<<EraseRequest>>",    self._when_free(self._erase_disk))
         self.cbm_pane.bind("<<HealthRequest>>",   self._when_free(self._health_disk))
+        self.cbm_pane.bind("<<UndoRequest>>",     self._when_free(self._undo_disk))
         self.cbm_pane.bind("<<ReadImageRequest>>",   self._when_free(self._read_image_from_cbm))
         self.cbm_pane.bind("<<ReadToImageRequest>>", self._when_free(self._read_to_image))
         self.cbm_pane.bind("<<ScratchRequest>>",     self._when_free(self._scratch_files))
@@ -3084,6 +3218,47 @@ class DiskMasher(tk.Tk):
                     self._set_status("Refreshed." + (MULTI_DRIVE_NOTE if self._multi_drives else ""))
             self.after(0, _done)
         self._start_op('Refreshing', _run)
+
+    def _undo_disk(self):
+        """Disk → Undo Sort / FB-ify / Make first: undo_rearrange, after saying what the last
+        rearrange of this disk was (from the backups; the drive check comes in the worker)."""
+        name = self.cbm_pane.disk_name
+        path, b = last_backup(_petscii_key(name.encode("latin-1", "replace")),
+                              _petscii_key(self.cbm_pane.disk_id.encode("latin-1", "replace")))
+        if not b:
+            messagebox.showinfo("Undo", "There is no Sort, FB-ify or Make first of this disk to undo"
+                                + (f' ("{cbm_display(name)}").' if name else "."), parent=self)
+            return
+        if not messagebox.askyesno("Undo",
+                f'Undo the last change to "{cbm_display(name)}" on drive {DRIVE}?\n\n'
+                + describe_backup(b) + "\n\nThis works only if the disk's files are as that change "
+                "left them; otherwise nothing is done.", parent=self):
+            return
+        listing = self.cbm_pane._entries[:]
+        set_msg, close, cancel_event, proc_store = self._make_task_dialog("Undo", "Starting…")
+        self._set_status("Undoing the last rearrange…")
+
+        def run():
+            try:
+                ok, msg = undo_rearrange(listing, on_step=lambda t: set_msg(t), proc_store=proc_store,
+                                         cancel_event=cancel_event, enter_critical=set_msg.enter_critical)
+            except Exception as e:
+                ok, msg = False, f"unexpected error: {e}"
+
+            def done():
+                close()
+                if cancel_event.is_set() and msg == "cancelled":
+                    return              # _cancel_and_recover reports and refreshes
+                text = msg[0].upper() + msg[1:] + ("" if msg.endswith(".") else ".")
+                self._set_status(text)
+                if ok:
+                    messagebox.showinfo("Undo", text)
+                else:
+                    messagebox.showerror("Undo", f"Not done: {msg}" + ("" if msg.endswith(".") else "."))
+                self.cbm_pane.refresh()
+            self.after(0, done)
+
+        self._start_op("Undo", run)
 
     def _make_first(self):
         """File → Make first (LOAD"*"): move the selected file to the first directory slot.
@@ -4465,6 +4640,7 @@ class DiskMasher(tk.Tk):
                         recover_head()
                     fb_names = {n.upper() for n, _ in fb_files}
                     old = [n.upper() for _, n, _ in nonlocal_listing if n.upper() in fb_names]
+                    o["replaced"] = bool(old)
                     if old and not cancel_event.is_set():
                         set_msg("Removing the old FB…", detail=d3)
                         o["touched"] = True
@@ -4503,7 +4679,9 @@ class DiskMasher(tk.Tk):
                 ok, msg, backup = rewrite_directory(
                     nonlocal_listing, choose, f"{verb.lower()} the directory",
                     on_step=lambda t: set_msg(t, detail=d4), proc_store=proc_store,
-                    cancel_event=cancel_event, enter_critical=set_msg.enter_critical)
+                    cancel_event=cancel_event, enter_critical=set_msg.enter_critical,
+                    meta={"op": verb.lower(), "added": [n for n, _ in fb_files],
+                          "replaced": bool(o.get("replaced"))})
                 o["backup"] = backup
                 if cancel_event.is_set() and msg == "cancelled":
                     return
