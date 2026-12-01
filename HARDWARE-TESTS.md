@@ -77,8 +77,10 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 | Rebuild: data outside the files (asks, default No), a file listed twice kept as one | ✓ 2026-12-01 (Antti, 0.1.29935894; `crosslink_test2.d64`: No left the disk alone, Yes rebuilt; every file's data identical, CLEAN and SAME still one chain, 18/10 blank) | — | — | — |
 | Undo Sort / FB-ify (and refusals) | ✓ 2026-12-01 (Antti, 0.1.29935954–29935965: FB-ify undone, second undo refused, Sort undo refused after a new file, done after scratching it) | — | — | — |
 | Rename disk | ✓ 2026-12-01 (Antti, 0.1.29935971) | — | — | — |
+| Cancel during a health check | ✓ 2026-12-01 (at track 11; "Cancelled after N tracks" added afterwards, 8ee916f) | — | — | — |
+| Check health, save what was read | ✓ 2026-12-01 (0.1.29936008: 175531-byte image, error table all OK, 6 files) | — | — | — |
 | Cancel during a disk check | ✓ 2026-11-26 | — | — | — |
-| Cancel during an image read | — | ✓ 2026-11-25 (a 1571; unit not recorded) | | — |
+| Cancel during an image read | ✓ 2026-12-01 (at track 10: SIGTERM → bus OK in 4 s, partial kept as `-incomplete.d64`) | ✓ 2026-11-25 (a 1571; unit not recorded) | | — |
 | UI walk-through, Sort and FB-ify dialogs | ✓ 2026-11-26 (Antti) | — | — | — |
 
 ## Details
