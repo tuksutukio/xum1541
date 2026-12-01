@@ -250,6 +250,9 @@ damaged disk takes longer. The result lists the bad sectors per track with the d
 example `23, READ ERROR (checksum)`, or `21, READ ERROR (no sync)` for a sector or track that has lost its
 format). A disk with any bad sector shouldn't be trusted with data.
 
+**A check is itself a full pass over the disk,** and on a fragile disk any pass can be the last. If its contents
+matter, read it to an image first, or tick **Save what was read**, so the check's one pass keeps the data too.
+
 - **Reading only, by default:** nothing is written. Tick **Save what was read** to keep an image of the disk in
   the left pane's folder, with an error table marking the bad sectors: a rescue copy of a failing disk.
 - **Erase and format first, then check:** a repair attempt. It erases the whole disk, formats it with the name
