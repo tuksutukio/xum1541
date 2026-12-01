@@ -27,6 +27,7 @@ def _text(path):
 _LOG_DIR = tempfile.mkdtemp(prefix="diskmasher-test-log-")
 d.LOG_FILE = os.path.join(_LOG_DIR, "diskmasher.log")
 d.DIR_BACKUP_DIR = os.path.join(_LOG_DIR, "directory-backups")
+d.PREFS_FILE = os.path.join(_LOG_DIR, "prefs.ini")       # never the real ~/.config/diskmasher one
 
 
 # --- .d64 builder ---
