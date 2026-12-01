@@ -10,7 +10,10 @@ the chains and the BAM are patched:
   DELTA, GAMMA   GAMMA's first block links to DELTA's second: they share DELTA's last three.
   FREEBIE        its second block is marked free in the BAM (how a cross-link starts: the
                  next file written can take it).
-  CLEAN          untouched.
+  CLEAN          untouched, but listed twice: SAME is a second entry for the same chain
+                 (one file listed twice, a common trick; not a cross-link).
+  18/10          "loader" data in an unused directory-track sector (data outside the files),
+                 besides the two blocks the relinking leaves allocated but unused.
 Each file's text names the file and the line, so reading it back (cbmread NAME,s) shows
 which file's data it ends with. The directory's block counts are left as c1541 wrote them.
 """
@@ -71,6 +74,13 @@ def main(out):
     o = d._blk(18, 0) * 256 + 4 * t
     img[o + 1 + s // 8] |= 1 << (s % 8)
     img[o] += 1
+    slots = [o for o, _ in d._listed_entries(img)]
+    clean = next(o for o, e in d._listed_entries(img) if e[5:10] == b"CLEAN")
+    free = slots[-1] + 32                          # the slot after the last file (same sector)
+    img[free + 2:free + 32] = img[clean + 2:clean + 32]
+    img[free + 5:free + 21] = b"SAME".ljust(16, b"\xa0")
+    o = d._blk(18, 10) * 256
+    img[o:o + 256] = (b"LOADER CODE " * 22)[:256]
     with open(out, "wb") as f:
         f.write(img)
     info = d.analyze_image(bytes(img))

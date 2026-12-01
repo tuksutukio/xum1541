@@ -98,7 +98,13 @@ to disk (`FB_PATHS` maps platform → files).
   and the directory; `free_but_used` = sectors in use that the BAM marks free (how they start: the Copy/Rename `71`
   writes). `describe_cross_links` reports both (Read to image's report via `describe_image`). They don't block Sort
   (directory only). Rebuild asks before separating (an `askyesno` on the Tk thread, the worker waits on an Event;
-  No → the disk untouched, an info box). Test image: `tools/make_crosslink_image.py`. Tested in
+  No → the disk untouched, an info box). `same_file`: entries starting at the same sector with the same type and
+  size are one file listed twice (a trick; a different type or size is a cross-link: NOTES SEQ / USERDATA USR at
+  2/0 was damage), and `rebuild_image` keeps them as one (a placeholder pointed at the first chain, freed). `hidden`:
+  non-blank sectors no file uses that the BAM marks used, or on track 18 outside the directory (loader data, or a
+  failed write's leftovers; free non-blank sectors are scratched files' leftovers and don't count): Rebuild asks
+  first, default No, since it copies only files and moves them, which breaks track/sector loaders. Rebuild refuses
+  disks with `problems` before asking anything. Test image: `tools/make_crosslink_image.py`. Tested in
   `tests/test_crosslinks.py`, and on the 1541 2026-12-01.
 - **Track 36 in `probe_disk`:** all 17 sectors OK = present; none = 35-track disk; some = `t36_partial`, a decayed
   40-track disk: reads use 40 tracks, Write image without pre-format refuses.
