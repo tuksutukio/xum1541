@@ -193,7 +193,11 @@ def _save_image(sc, img):
 def cbmctrl(args, sc):
     cmd = args[0]
     if cmd == "detect":
-        print(sc.get("detect", " 8: 1541"))
+        v = _next(sc, "detect", " 8: 1541")
+        if isinstance(v, dict):                 # {"out": ..., "rc": ...}
+            print(v.get("out", ""))
+            return v.get("rc", 0)
+        print(v)
     elif cmd == "reset":
         pass
     elif cmd == "status":

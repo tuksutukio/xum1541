@@ -135,6 +135,19 @@ class Engine(FakeTools):
         self.assertFalse(res["empty"])
         self.assertIn("21 bad sectors on 1 track (1)", d.describe_health(res)[0])
 
+    def test_cancel_during_the_reset_starts_no_read(self):
+        # 2026-12-02: Cancel during the 2 s settle; the read started anyway and held the bus.
+        self.scenario(disk=self.image, dos=True)
+        ev = threading.Event()
+        settle = d.reset_and_settle
+        d.reset_and_settle = lambda: ev.set()
+        try:
+            codes, data, stalled = d.read_track_raw(4, self.state, cancel_event=ev)
+        finally:
+            d.reset_and_settle = settle
+        self.assertEqual((codes, data, stalled), (None, None, False))
+        self.assertFalse(any(c.startswith("d64copy") for c in self.calls()))
+
     def test_cancel_between_tracks(self):
         self.scenario(disk=self.image, dos=True)
         ev = threading.Event()
