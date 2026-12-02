@@ -204,6 +204,17 @@ class ResetBus(FakeTools, BusyApp):
         self.assertEqual([c for c in self.calls() if c.startswith("cbmctrl")],
                          ["cbmctrl reset", "cbmctrl status 8"])
 
+    def test_adapter_busy_is_not_no_drive(self):
+        # 2026-12-02: a worker's last d64copy still held the xum1541 when Cancel's detect
+        # ran; LIBUSB_ERROR_ACCESS was reported as "no drive answered".
+        busy = {"out": "USB error: LIBUSB_ERROR_ACCESS", "rc": 255}
+        self.scenario(detect=[busy, busy, " 8: 1571"])
+        self.app._reset_bus()
+        self.pump(lambda: self.app._ops == 0)
+        self.assertEqual([c for c in self.calls() if c.startswith("cbmctrl detect")], ["cbmctrl detect"] * 3)
+        self.assertEqual(self.warned, [])
+        self.assertIn("bus OK (8: 1571)", self.app._sv.get())
+
     def test_no_drive_answers(self):
         self.scenario(detect="")
         self.app._reset_bus()

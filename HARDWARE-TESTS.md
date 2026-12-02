@@ -209,3 +209,16 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
     voting can't help. One per track on 18–33, as found on 2026-11-30. Raw captures kept in
     `~/Library/Application Support/Diskmasher/salvage-raw/`.
   - The drive's ROM read off it (35 s): identical to VICE's `dos1541-325302-01+901229-05`.
+
+## Hand tests waiting (changed, not yet seen on screen)
+
+Tick each with the date and version when seen; delete the line once it's in a dated entry above.
+
+- [ ] Write image with Pre-format: the window says "Formatting the disk in drive 8 with 35 (or 40) tracks…", and
+      the after-format check stops the write when the disk doesn't list under the image's name (empty drive)
+- [ ] Rebuild with format: "Formatting with 35 tracks…", the after-format check passes on a normal disk
+- [ ] Disk → Format…: the window title and status give the track count (35, or 40 with -x)
+- [ ] Test for reuse: "Erasing all 40 tracks, including any old format beyond track 35…" and "Formatting as
+      NAME,ID with 35 tracks…" (the full run on 2026-12-02 used the older wording)
+- [ ] 1571 (1541 mode): Salvage on SALVTEST, Erase on a sacrificial disk; the ROM check passes
+

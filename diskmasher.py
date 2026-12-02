@@ -1065,7 +1065,7 @@ def erase_tracks(tracks, on_progress=None, proc_store=None, cancel_event=None):
 HEALTH_TRACK_STALL = 30     # seconds without output from a one-track read: it hangs
 
 
-def read_track_raw(track, tmp, proc_store=None, home=False):
+def read_track_raw(track, tmp, proc_store=None, home=False, cancel_event=None):
     """One `d64copy -s T -e T -r 0 -E always` read: no retries, so a weak sector shows as
     an error instead of being read on the third try. Returns (codes, data, stalled): one
     error code per sector (1 = OK, 0 = not read, else the controller's job result as in
@@ -1081,6 +1081,11 @@ def read_track_raw(track, tmp, proc_store=None, home=False):
     reset_and_settle()
     if home:
         recover_head(bump=False)
+    # A Cancel during the reset's 2 s settle: the cancel sequence owns the bus now. Starting
+    # d64copy here held the adapter while the cancel's detect ran, which then failed with
+    # LIBUSB_ERROR_ACCESS and reported no drive (2026-12-02, Check health on the 1541).
+    if cancel_event is not None and cancel_event.is_set():
+        return None, None, False
     rc = stream_cmd(["d64copy", "-s", str(track), "-e", str(track), "-r", "0", "-E", "always",
                      DRIVE, path], lambda t: None, proc_store, stall_after=HEALTH_TRACK_STALL)
     raw = _read_bytes(path) if os.path.exists(path) else b""
@@ -1129,7 +1134,7 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
             if cancel_event is not None and cancel_event.is_set():
                 res["cancelled"] = True
                 break
-            codes, tdata, stalled = read_track_raw(t, tmp, proc_store, home=t > 36)
+            codes, tdata, stalled = read_track_raw(t, tmp, proc_store, home=t > 36, cancel_event=cancel_event)
             if cancel_event is not None and cancel_event.is_set():
                 res["cancelled"] = True
                 break
@@ -3679,6 +3684,13 @@ class DiskMasher(tk.Tk):
         _NO_DISK.clear()        # Drive → Reset: the next 74 gets one recovery again
         time.sleep(2)   # drives run their power-on init after a reset
         r = _run_bounded(["cbmctrl", "detect"], 5)
+        # LIBUSB_ERROR_ACCESS: another opencbm program still holds the adapter (a worker's
+        # last command finishing), not "no drive" (2026-12-02: a Cancel reported a missing
+        # 1541 while a track read ran out). Wait for it, up to 10 s.
+        deadline = time.monotonic() + 10
+        while r is not None and "LIBUSB_ERROR_ACCESS" in (r[1] or "") and time.monotonic() < deadline:
+            time.sleep(1)
+            r = _run_bounded(["cbmctrl", "detect"], 5)
         drives = parse_detect(r[1]) if r is not None and r[0] == 0 else []
         self._have_drives = bool(drives)        # the dot turns grey without drives
         if drives:
@@ -4358,11 +4370,15 @@ class DiskMasher(tk.Tk):
                 if do_fmt:
                     fmt_flag = ["-x"] if is_40track else []
                     fmt_cmd  = ["cbmforng"] + fmt_flag + ["-r", "2", DRIVE, f"{dname},{did}"]
-                    self.after(0, lambda: _append(f"Pre-formatting drive {DRIVE}…\n"))
+                    self.after(0, lambda: _append(
+                        f"Formatting the disk in drive {DRIVE} with {40 if is_40track else 35} tracks…\n"))
                     _run_bounded(["cbmctrl", "reset"], 5)
                     rc = self._pty_run(fmt_cmd, _append, proc_store)
-                    if rc != 0:
-                        self.after(0, lambda: _append("\nFormat failed — aborting write.\n"))
+                    # Exit 0 isn't proof: on an empty drive cbmforng claimed OK (2026-12-02).
+                    problem = format_check(dname) if rc == 0 and not cancel_event.is_set() else None
+                    if rc != 0 or problem:
+                        self.after(0, lambda p=problem: _append(
+                            f"\nNot formatted{': ' + p if p else ''}. Nothing was written.\n"))
                         ok = False
 
                 if cancel_event.is_set():
@@ -4837,8 +4853,9 @@ class DiskMasher(tk.Tk):
             dlg.destroy()
 
             prog, pbar, close_btn, _append, proc_store, cancel_event = self._make_progress_window(
-                f"Formatting the disk in drive {DRIVE}…")
-            self._set_status(f"Formatting the disk in drive {DRIVE} with {tool}…")
+                f"Formatting the disk in drive {DRIVE} with {40 if ext_var.get() else 35} tracks…")
+            self._set_status(f"Formatting the disk in drive {DRIVE} with {40 if ext_var.get() else 35} "
+                             f"tracks ({tool})…")
 
             def run():
                 _run_bounded(["cbmctrl", "reset"], 5)
@@ -5201,13 +5218,12 @@ class DiskMasher(tk.Tk):
         def run():
             prep = None
             if header:
-                say("Erasing tracks 1–40…\n")
+                say("Erasing all 40 tracks, including any old format beyond track 35…\n")
                 ok, msg = erase_tracks(list(range(1, 41)), None, proc_store, cancel_event)
                 if not ok:
                     prep = f"Erase failed: {msg}"
                 elif not cancel_event.is_set():
-                    say(f"Formatting as {header[0].upper()},{header[1].upper()}"
-                        f"{' with 40 tracks' if header[2] == 40 else ''}…\n")
+                    say(f"Formatting as {header[0].upper()},{header[1].upper()} with {header[2]} tracks…\n")
                     err = format_disk(header[0], header[1], proc_store, cancel_event, tracks=header[2])
                     if err:
                         prep = f"Format failed: {err}"
@@ -5780,7 +5796,7 @@ class DiskMasher(tk.Tk):
                     return
 
                 if do_fmt:
-                    step("format", "Formatting…")
+                    step("format", "Formatting with 35 tracks…")
                     name, disk_id = image_format_header(src)
                     o["touched"] = True
                     err = format_disk(name, disk_id, proc_store, cancel_event)
