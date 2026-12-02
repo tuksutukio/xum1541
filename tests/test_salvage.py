@@ -45,6 +45,13 @@ class Gcr(unittest.TestCase):
         self.assertEqual(data[:98], payload(5, 1)[:98])     # good up to the slip
 
 
+class Duration(unittest.TestCase):
+    def test_minutes_and_seconds(self):
+        self.assertEqual(d.duration_text(978.4), "16 min 18 s")
+        self.assertEqual(d.duration_text(42), "42 s")
+        self.assertEqual(d.duration_text(60), "1 min 0 s")
+
+
 class SalvDrive:
     """salv.s in-process: an E0 job looks up the wanted sector (WANT bytes, header table)
     in an image and answers as the drive would. errors: {(t, s): code} with 3 (no sync), 2

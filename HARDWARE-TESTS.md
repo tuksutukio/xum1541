@@ -209,6 +209,12 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
     voting can't help. One per track on 18–33, as found on 2026-11-30. Raw captures kept in
     `~/Library/Application Support/Diskmasher/salvage-raw/`.
   - The drive's ROM read off it (35 s): identical to VICE's `dos1541-325302-01+901229-05`.
+  - Full run after the fixes (1541, 14 min): 635 right, 17 kept, 1 lost (34/4); equal to `d64copy` except 29/4
+    (better) and two kept sectors whose good start differs by two bytes.
+  - The same disk on drive 8 = a 1571 (1541 mode via `U0>M0`, ROM check passed; 16 min 18 s): 634 right, 18 kept,
+    4 lost; 17 sectors differ from the 1541's run: 18/9 read right on the 1571 (three identical failures on the
+    1541), 29/4 and 33/8 right only on the 1541, and most kept sectors break at another byte (30/1 at 52 vs 73).
+    So a "fixed" defect reads differently in another drive: merging passes from several drives pays.
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
@@ -220,5 +226,5 @@ Tick each with the date and version when seen; delete the line once it's in a da
 - [ ] Disk → Format…: the window title and status give the track count (35, or 40 with -x)
 - [ ] Test for reuse: "Erasing all 40 tracks, including any old format beyond track 35…" and "Formatting as
       NAME,ID with 35 tracks…" (the full run on 2026-12-02 used the older wording)
-- [ ] 1571 (1541 mode): Salvage on SALVTEST, Erase on a sacrificial disk; the ROM check passes
+- [ ] 1571 (1541 mode): Erase on a sacrificial disk (Salvage done 2026-12-03)
 

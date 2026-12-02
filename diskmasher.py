@@ -694,6 +694,14 @@ def format_disk(name, disk_id, proc_store=None, cancel_event=None, tracks=35):
     return lines[-1] if lines else f"cbmforng exit code {rc}"
 
 
+def duration_text(seconds):
+    """A duration as minutes and seconds, "16 min 18 s" (Antti, 2026-12-03: no decimal
+    minutes; in Finland, and Europe generally, only seconds take fractions)."""
+    seconds = int(round(seconds))
+    m, s = divmod(seconds, 60)
+    return f"{m} min {s} s" if m else f"{s} s"
+
+
 def format_check(name):
     """None when the disk lists under `name` after a format, else what to say. cbmforng's
     exit code isn't enough: on an empty drive it exited 0, printed `00, OK,00,00` and
@@ -5180,7 +5188,7 @@ class DiskMasher(tk.Tk):
                     self.fs_pane._load(os.path.basename(image_path))
                 if raw_path:
                     _append(f"Raw reads of the sectors that didn't read cleanly: {raw_path}\n")
-                _append(f"\n{(time.monotonic() - started) / 60:.1f} min.\n")
+                _append(f"\nTook {duration_text(time.monotonic() - started)}.\n")
                 prog.title("Salvage " + ("cancelled" if res["cancelled"] else "done"))
                 self._set_status(summary)
                 pbar.stop()
@@ -5242,7 +5250,7 @@ class DiskMasher(tk.Tk):
             def done():
                 pbar.stop()
                 pbar.pack_forget()
-                mins = (time.monotonic() - started) / 60
+                took = duration_text(time.monotonic() - started)
                 if cancel_event.is_set():
                     if res is not None:
                         # Cancelled while reading: what was read so far still counts (a
@@ -5271,7 +5279,7 @@ class DiskMasher(tk.Tk):
                 if image_path and os.path.exists(image_path):
                     _append(f"\nSaved what was read: {image_path}\n")
                     self.fs_pane._load(os.path.basename(image_path))
-                _append(f"\n{'Erased, formatted and checked' if header else 'Checked'} in {mins:.1f} min.\n")
+                _append(f"\n{'Erased, formatted and checked' if header else 'Checked'} in {took}.\n")
                 prog.title("Disk health: " + ("healthy" if verdict.startswith("Healthy") else "problems found"))
                 self._set_status(verdict)
                 prog._finish()
