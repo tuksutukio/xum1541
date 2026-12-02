@@ -84,6 +84,10 @@ selection. The divider between the panes can be dragged; window size and divider
   afterwards, check the drives' power and the cable; if the xum1541 itself doesn't answer, replug its USB cable.
 - **Drive → Refresh** reads the directory again. Commodore drives can't tell the computer that a disk was
   changed, so the right pane keeps showing the old disk until you refresh. Refresh after every disk change.
+  With no disk in the drive (or the lever open) the header says **no readable disk** in place of the name and
+  ID. A 1541 can't sense a disk, so an unformatted or badly damaged one says the same. **directory unreadable**
+  means a disk is there but its directory track doesn't read. The status bar adds a note to what it
+  already says (the bus and the drive model): "No disk in drive 8", or the drive's error.
 
 ## Files: write, read, scratch, rename, copy, make first
 
@@ -193,6 +197,27 @@ even a partial copy can be worth keeping.
 
 A double-sided disk (1571) is refused: reading `.d71` images isn't supported yet.
 
+### Salvage a failing disk
+
+**← Read → Salvage image (last resort)…** is for a disk that won't read normally, for example when Read image
+gives up or the directory track is dead. It uses drive-side code, a small routine of Diskmasher's own: for each sector it
+looks for the sector's header by its track and sector number only, and reads the data block that follows without
+the drive's checks. So a damaged header no longer hides an intact sector behind it, a dead directory track doesn't
+stop anything, and the Mac sees exactly what the drive read. Nothing is written to the disk. About 15 minutes.
+
+- It saves `<name>_salvage.d64` in the left pane's folder, with an error table marking what didn't read.
+- A sector that doesn't read is tried again, up to nine times. When three reads in a row fail in exactly the
+  same way, the damage is fixed and further tries stop.
+- A sector that was found but failed its checksum on every try is **kept** and marked (code 5,
+  `23, READ ERROR`). Such a sector is usually right up to some point and wrong from there on. With several
+  tries, the bytes most of them agree on are kept. The report counts these sectors apart.
+- The raw reads of every sector that didn't read cleanly are saved for later analysis, in
+  `~/Library/Application Support/Diskmasher/salvage-raw/`.
+- Only 1541, 1570 and 1571 drives with a standard ROM: before running its routine, Diskmasher checks the bytes
+  of the drive's ROM that the routine relies on, and refuses otherwise (Erase does the same).
+- Don't expect files to load from the image if the directory or a file's chain was lost: what you get is the
+  sectors, for whatever can be pieced together from them.
+
 ### Format a disk
 
 **Disk → Format…** formats the disk in the drive. Everything on it is lost.
@@ -244,24 +269,28 @@ alone leaves the old tracks 36–40 in place, and the drive still finds them.
 
 ### Check a disk's health
 
+Three features, kept apart on purpose, so that none is mistaken for another (2026-12-02):
+
+| Menu | What it does to the disk | What it tells you |
+|---|---|---|
+| **Disk → Check health…** | Reads only. | Whether the disk can be trusted with data. |
+| **Disk → Test for reuse…** | **Erases everything**, formats, then checks. | Whether the disk is still good blank media. |
+| **← Read → Salvage image (last resort)…** | Reads only. | Keeps whatever still reads, as an image. |
+
+None of them makes a damaged disk work again, or brings back what a bad sector held.
+
 **Disk → Check health…** reads every sector of the disk once, one track at a time, with the drive's retries
-turned off, so weak sectors show up as errors instead of being read on a later try. It takes about 5 minutes; a
-damaged disk takes longer. The result lists the bad sectors per track with the drive's error for each (for
-example `23, READ ERROR (checksum)`, or `21, READ ERROR (no sync)` for a sector or track that has lost its
-format). A disk with any bad sector shouldn't be trusted with data.
+turned off, so weak sectors show up as errors instead of being read on a later try. Nothing is written. It
+takes about 5 minutes; a damaged disk takes longer. The result lists the bad sectors per track with the drive's
+error for each (for example `23, READ ERROR (checksum)`, or `21, READ ERROR (no sync)` for a sector or track
+that has lost its format). A disk with any bad sector shouldn't be trusted with data.
 
 **A check is itself a full pass over the disk,** and on a fragile disk any pass can be the last. If its contents
-matter, read it to an image first, or tick **Save what was read**, so the check's one pass keeps the data too.
+matter, read it to an image first ([Read image](#read-a-disk-to-an-image), or
+[Salvage image](#salvage-a-failing-disk) for a disk that won't read).
 
-- **Reading only, by default:** nothing is written. Tick **Save what was read** to keep an image of the disk in
-  the left pane's folder, with an error table marking the bad sectors: a rescue copy of a failing disk.
-- **Erase and format first, then check:** a repair attempt. It erases the whole disk, formats it with the name
-  and ID you give, and then checks it. This can bring back a disk whose format was damaged (for example by a
-  write that was interrupted). If the check afterwards still finds bad sectors, the surface itself is the
-  problem: dirt, a mark or wear. Everything on the disk is lost.
-- **A disk rejected after an earlier failed format deserves a second chance:** erase, format and check it here
-  before throwing it away. Of four old flippy sides once marked "bad", three were sound (2026-12-02); a format
-  that skips the head bump (`cbmforng -n`, which Diskmasher never uses) can fail on a perfectly good disk.
+- **No disk, or an unformatted one:** if nothing reads on track 1 or on track 18, the check stops there rather
+  than spend minutes of head movement on 38 more tracks.
 - One track at a time is on purpose: a whole-disk read can hang on a badly damaged disk and leave the drive not
   answering until it's switched off and on. A track that hangs is stopped after 30 s, the drive is reset, and the
   check goes on. If the drive stops answering altogether, the check stops and says so: switch the drive off
@@ -275,8 +304,17 @@ matter, read it to an image first, or tick **Save what was read**, so the check'
   they read fine but the disk's BAM is a plain 35-track one, they're **left over from an earlier 40-track
   format** (a 35-track format, even with Demagnetize, doesn't touch them): the check says so and judges the
   disk as 35-track.
-- The repair can format **40 tracks** (`cbmforng -x`); the check afterwards then covers all 40.
 - Cancel stops after the current track.
+
+**Disk → Test for reuse…** erases every track, formats the disk with the name and ID you give (35 or 40 tracks,
+`cbmforng -x`), then runs the same check. **Everything on the disk is lost, and nothing can be salvaged
+afterwards.** It answers one question: will this disk hold new data? A disk whose format was damaged (for
+example by an interrupted write) often passes; if bad sectors remain, the surface itself is the problem: dirt, a
+mark or wear. About 8 minutes.
+
+- **A disk rejected after an earlier failed format deserves a second chance:** test it here before throwing it
+  away. Of four old flippy sides once marked "bad", three were sound (2026-12-02); a format that skips the head
+  bump (`cbmforng -n`, which Diskmasher never uses) can fail on a perfectly good disk.
 
 ## Rearranging a disk: Sort and FB-ify
 

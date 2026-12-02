@@ -188,3 +188,24 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   help (a scratch, not dirt). Disk 4 (good side: Lykia again; bad side `36TRACKOK`): all 768 OK. Three of four
   "bad" sides were sound; Antti suspects old `cbmforng -n` formats
   (opencbm-tools.md) behind some of the marks.
+- **2026-12-02 evening, 1541 alone, empty drive and the TROUBLE disk (fingerprint mark), Salvage (0.1.29936033+changes):**
+  - Empty drive: `cbmctrl dir` gives `74,DRIVE NOT READY`; after `I`, status `21,READ ERROR,18,00`. Every
+    one-track `d64copy` read ended after 4.4 s with `[Fatal] 21,READ ERROR,18,00`, whatever track was asked.
+    `cbmforng` exited 0 with `00, OK,00,00` (no format). Erase reported write protect twice, once ran through.
+  - Disk prepared by Claude: `cbmforng` (24 s, `SALVTEST,ST`), then a known-content image (every sector its
+    own track/sector and a pattern): the write crawled and was stopped after 400 s at 655/683 (track 34).
+  - Job-based Salvage (first version, seek `$B0` + read `$80` per sector, once): 613 sectors right, but every
+    header with a bad checksum cost its job (27): all of track 26 and four more lost. An earlier run on the
+    same disk (all-zero content then) failed every job from 14/1 on, instantly; cause not found.
+  - `d64copy` with retries (109 s, 664 blocks copied): 629 right; read all of track 26.
+  - Salvage with drive-side code (`drive/salv.s`, headers found by track/sector only, data block read raw,
+    up to 5 tries; ~1 s a sector, 13 min): 631 right, all header-damaged sectors back; 29/4 right where
+    `d64copy` had a checksum error. Two bugs, both fixed and re-tested on tracks 34–35 (57 s): a 20 ms sync
+    wait (the ROM's `$F556`) failed every sector after a long sync-free stretch on track 34 (now our own 0.7 s
+    wait), and a garbled block matched its checksum by chance on the fifth try (35/0; OK now also needs valid
+    GCR). After the fixes: equal to `d64copy` on every sector, plus 29/4.
+  - Checksum-failed sectors (16): each is right up to some byte and wrong from there to the end, at the same
+    byte in all three methods and every try (18/9 at 186, 29/5 at 9): a fixed defect, which retries and
+    voting can't help. One per track on 18–33, as found on 2026-11-30. Raw captures kept in
+    `~/Library/Application Support/Diskmasher/salvage-raw/`.
+  - The drive's ROM read off it (35 s): identical to VICE's `dos1541-325302-01+901229-05`.

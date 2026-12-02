@@ -121,11 +121,21 @@ class Erase(FakeTools):
         self.assertTrue(ok)
         self.assertEqual([t for c, t in self.jobs() if c == 0xE0], list(range(1, 41)))
 
+    def test_a_foreign_rom_runs_nothing(self):
+        # 2026-12-02: our drive code jumps into the ROM; another ROM there could crash it.
+        self.scenario(rom="other")
+        ok, msg = d.erase_tracks(list(range(1, 41)))
+        self.assertFalse(ok)
+        self.assertIn("ROM differs", msg)
+        self.assertEqual(self.jobs(), [])
+        self.assertFalse(any(c.startswith("cbmctrl upload 8 0x500") for c in self.calls()))
+
     def test_write_protected_stops_at_once(self):
         self.scenario(write_protected=True)
         ok, msg = d.erase_tracks(list(range(1, 41)))
         self.assertFalse(ok)
-        self.assertIn("write protected (nothing was erased)", msg)
+        self.assertIn("reports write protect, so nothing was erased", msg)
+        self.assertIn("An empty drive can report this too", msg)
         self.assertEqual([j for j in self.jobs() if j[0] == 0xE0], [(0xE0, 1)])
 
     def test_1541_skips_the_mode_switch(self):

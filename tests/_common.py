@@ -28,6 +28,11 @@ _LOG_DIR = tempfile.mkdtemp(prefix="diskmasher-test-log-")
 d.LOG_FILE = os.path.join(_LOG_DIR, "diskmasher.log")
 d.DIR_BACKUP_DIR = os.path.join(_LOG_DIR, "directory-backups")
 d.PREFS_FILE = os.path.join(_LOG_DIR, "prefs.ini")       # never the real ~/.config/diskmasher one
+# Stand-in ROM bytes for the drive-code ROM check (d.ROM_ENTRIES holds sums of Commodore's
+# ROM; the repo is public, so its bytes stay out of the tests too). The fakes put these
+# where the ROM would be.
+ROM_STANDIN = {0xF556: bytes([0xEA]) * 24, 0xF969: bytes([0xEA]) * 16}
+d.ROM_ENTRIES = {a: (len(b), __import__("hashlib").sha256(b).hexdigest()) for a, b in ROM_STANDIN.items()}
 
 
 # --- .d64 builder ---
