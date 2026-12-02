@@ -47,6 +47,11 @@ Key options:
 - A track beyond 35 can hold **leftover data** from an earlier 40-track use: a disk formatted to 35 tracks later
   doesn't touch tracks 36–40, so they still read cleanly (seen on a spare disk, 2026-11-25). A readable track 36
   doesn't mean any file uses it, but a 35-track image silently drops that data.
+- **Track 18 first, through the DOS** (2026-12-02, 1541, empty drive): every one-track read (`-s 1 -e 1`, `-s 2`,
+  `-s 18`, all with `-r 0 -E always`) ended after 4.4 s with `[Fatal] drive 08 (1541): 21,READ ERROR,18,00`,
+  whatever track was asked, and read nothing. Inferred, not checked in the source: it reads 18/0 (the disk ID)
+  before the transfer, so a disk with a dead track 18 gives nothing at all. Diskmasher's Salvage image uses
+  sector jobs instead.
 
 - **Reset before every `d64copy`.** Right after a `cbmread` or `cbmwrite`, the next `d64copy` can stall: a track-36
   read hung every time (only the first attempt; a second one worked), and a full 40-track read stalled at track 31
@@ -199,6 +204,10 @@ cbmforng [OPTIONS] DRIVE NAME,ID
 Example: `cbmforng -x 8 "diskname,01"` — format drive 8 to 40 tracks
 
 **Note:** `cbmforng` also accepts `-e N` to format to a specific end track (tested: `-e 36` works).
+
+**No disk is no error** (2026-12-02, 1541): `cbmforng -r 2 8 DISKNAME,01` on an empty drive exited 0 after 6.9 s
+and printed a statistics line for track 1 (`305.78` rpm), as if it had formatted. Check the disk afterwards (a
+directory listing gives `74,DRIVE NOT READY`); don't take exit 0 as a format.
 
 ---
 

@@ -9,6 +9,10 @@ The "UI layout" and "lockup" sections moved here on 2026-10-15 from Claude's per
 
 ## Running
 
+- **Long drive jobs run in the background** (Antti, 2026-12-02: their live output rarely means much to him, and he
+  wants to say what crosses his mind without interrupting anything): formats, image writes and reads, health checks,
+  salvages and test runs longer than about 30 s start with `run_in_background`; report when they finish and keep
+  the conversation open meanwhile. Never start a second bus job while one runs.
 - `./diskmasher.py` (shebang `/opt/homebrew/bin/python3.13`; stdlib only, no venv or requirements file).
 - **Restarting it for Antti after a code change** (he asked, 2026-11-25): only when no drive operation runs (the
   log's last line is a finished command); `kill -TERM $(cat ~/.diskmasher.pid)` (that exact PID, never by name), then
@@ -128,6 +132,26 @@ to disk (`FB_PATHS` maps platform → files).
   Write protect is honoured (tested 2026-11-25, drive 9), but the 1571's sensor is optical: clear tape over the notch
   lets the light through, so the drive (DOS writes too) sees the disk as unprotected. Use opaque tape. The sense bit
   is `$1C00` bit 4 (0 = protected), readable with `cbmctrl download <unit> 0x1C00 1`.
+- **Three features by what they do to the disk (2026-12-02, Antti: "Repair" and "Rescue" in one dialog could
+  make someone erase a disk and expect its data back):** Disk → Check health… (reads only, `_health_disk`), Disk →
+  Test for reuse… (Erase + format + the same check, `_reuse_test_disk`), ← Read → Salvage image (last resort)…
+  (`salvage_disk`). The Disk menu has three headed sections: Reads only / Changes the disk / Erases everything.
+- **Salvage (`salvage_disk`, 2026-12-02):** our drive code `drive/salv.s` (`SALV_CODE`, 99 bytes, execute job `$E0`
+  in buffer 2 like erase.s): the controller steps to the track without reading a header; the code finds the wanted
+  header by the `$52` marker and the GCR bits of sector and track only (`salvage_want`; checksum and ID ignored),
+  then reads the data block's 326 GCR bytes undecoded to `$0600` and `$01BA`; the Mac decodes (`decode_data_block`).
+  Why not the ROM's jobs: before any job the ROM's SEAK (`$F3B1`) checks the first header that passes, so one bad
+  header failed a whole job (27) and SRCH (`$F510`) compares checksum and ID too (c64-inside-commodore-dos
+  p.405–409; the ROM read off Antti's 1541 is 325302-01 + 901229-05, identical to VICE's). A job-based first version
+  lost all of track 26 that way, and `d64copy` reads track 18 through the DOS before every track read (empty drive:
+  `[Fatal] 21,READ ERROR,18,00` whatever track was asked). Up to `SALVAGE_TRIES` (9) per sector, stopping after `SALVAGE_SAME` (3) identical failures (Antti); no sync
+  in salv.s's own 0.7 s wait means a blank track, its other sectors skipped;
+  several checksum-failed captures are voted per byte; their raw GCR goes to `SALVAGE_RAW_DIR` as JSON. Seen on the
+  TROUBLE disk: a checksum-failed sector is right up to some byte and wrong from there on. Tested in
+  `tests/test_salvage.py` (an in-process stand-in for salv.s that builds GCR from an image).
+- **Drive code only on a known ROM (`drive_rom_problem`, 2026-12-02, Antti):** before erase.s or salv.s is
+  uploaded, the ROM bytes they jump into (`ROM_ENTRIES`: SYNC `$F556`, the job exit `$F969`) must match; they are
+  the same in all six 1540/1541/1541-II/1570/1571 ROMs VICE ships. Anything else is refused, nothing run.
 - **Disk health check (`check_disk_health`, Disk → Check health…, 2026-11-30):** one `d64copy -s T -e T -r 0 -E
   always` per track (`read_track_raw`), a reset before each and a 30 s watchdog; after a hang a reset and a detect,
   stopping if the drive is gone. Never a whole-disk read for this: on a damaged disk it hung and left a 1541 dead
@@ -137,8 +161,9 @@ to disk (`FB_PATHS` maps platform → files).
   (the head is left beyond 35). Before each read beyond 36 it seeks 18 and sends `I` (`home`): after a reset the
   DOS learns the ID from the track under the head, and a leftover 40-track format with another ID then made
   every other read fail with 29 at 18/00. Readable 36–40 without an extended BAM count as such a leftover.
-  Optional Erase + `format_disk` (35 or 40 tracks, `-x`) first. Tested in
-  `tests/test_health.py`.
+  Optional Erase + `format_disk` (35 or 40 tracks, `-x`) first. Nothing read on track 1 → track 18 next;
+  nothing there either → stop (`empty`: no disk, or unformatted; each such track is ~8 s of DOS retries).
+  Tested in `tests/test_health.py`.
 - **Directory editing (`move_to_first_slot`, Make first):** sector read/write jobs (`$80`/`$90`) in slot 2 via
   `_read_sector`/`_write_sector`, after bump + seek 18 (the seek teaches the drive the disk ID; without it reads give
   29). Checks the directory against the pane listing, saves a JSON backup (`DIR_BACKUP_DIR`, with `op`, and for
@@ -151,7 +176,9 @@ to disk (`FB_PATHS` maps platform → files).
 - **74,DRIVE NOT READY can be the head, not the disk:** after a reset or disk change the DOS checks the drive by reading
   one header on whatever track the head is on (1541 ROM `LC63D` → `LD00E`); on a blank or unreadable track it sets a
   not-ready flag and answers 74 until `I`, even once the head is back on a good track (found 2026-11-25 after a
-  cancelled erase). `recover_head()` (bump, seek 18, `I`) fixes it; `cbm_dir()` tries it once on a 74.
+  cancelled erase). `recover_head()` (bump, seek 18, `I`) fixes it; `cbm_dir()` tries it once on a 74. If it still says 74, the
+  drive is taken as empty (`_NO_DISK`) and later 74s get no recovery until a listing reads or a reset (2026-12-02:
+  with no disk, every refresh bumped). The right pane then says "no readable disk" (`dir_drive_error`).
 - **The selected drive is the module global `DRIVE`**, read at call time everywhere (never bind it as a default
   argument). Only `DiskMasher._select_drive` changes it (Drive menu, after Detect; saved in prefs), and it refuses
   while an operation window is open.

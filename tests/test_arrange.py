@@ -43,7 +43,8 @@ class ArrangeApp(FakeTools, BusyApp):
     def setUp(self):
         FakeTools.setUp(self)
         BusyApp.setUp(self)
-        for name in ("_arrange_disk", "_run_rebuild", "_cancel_and_recover", "_reset_and_check"):
+        for name in ("_arrange_disk", "_run_rebuild", "_cancel_and_recover", "_reset_and_check",
+                     "_no_listing"):
             setattr(self.app, name, getattr(d.DiskMasher, name).__get__(self.app))
         # Keep the task dialog's closures (and their Tk variables) alive until tearDown:
         # dropped last in the worker thread, they'd be freed there, which Tcl doesn't allow

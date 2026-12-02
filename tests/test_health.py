@@ -111,6 +111,30 @@ class Engine(FakeTools):
         self.assertEqual(list(res["tracks"]), [1])
         self.assertIn("stopped answering after track 1", d.describe_health(res)[0])
 
+    def test_nothing_on_tracks_1_and_18_stops(self):
+        # An empty 1541 (or an unformatted disk): every read is 21 (no sync). Stop after
+        # track 1 and track 18 rather than rattle through 40 (Antti, 2026-12-02).
+        blank = self.write_file("blank.d64", make_d64(errors={(t, s): 3 for t in range(1, 36)
+                                                               for s in range(d.SECTORS_PER_TRACK[t - 1])}))
+        self.scenario(disk=self.image, dos=True, d64copy={str(t): {"image": blank, "out": "0 blocks copied."}
+                                                          for t in range(1, 41)})
+        seen = []
+        res = d.check_disk_health(on_track=lambda t, c, s: seen.append(t))
+        self.assertEqual(seen, [1, 18])
+        self.assertTrue(res["empty"])
+        verdict, lines = d.describe_health(res)
+        self.assertTrue(verdict.startswith("Nothing reads on tracks 1 and 18: no disk in drive 8"))
+        self.assertEqual(lines, [])
+
+    def test_a_dead_track_1_alone_carries_on(self):
+        dead1 = self.write_file("dead1.d64", make_d64(name="WORK", errors={(1, s): 3 for s in range(21)}))
+        self.scenario(disk=self.image, dos=True, d64copy={"1": {"image": dead1, "out": "0 blocks copied."}})
+        seen = []
+        res = d.check_disk_health(on_track=lambda t, c, s: seen.append(t))
+        self.assertEqual(seen, [1, 18] + [t for t in range(2, 41) if t != 18])   # 18 read once
+        self.assertFalse(res["empty"])
+        self.assertIn("21 bad sectors on 1 track (1)", d.describe_health(res)[0])
+
     def test_cancel_between_tracks(self):
         self.scenario(disk=self.image, dos=True)
         ev = threading.Event()

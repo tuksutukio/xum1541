@@ -62,7 +62,13 @@ def _next(sc, key, default=""):
 def _mem():
     p = os.path.join(STATE, "mem.bin")
     if not os.path.exists(p):
-        return bytearray(65536)
+        m = bytearray(65536)
+        # The stand-in ROM bytes the tests' ROM check expects (_common.ROM_STANDIN);
+        # scenario["rom"] = "other" leaves them out (a foreign ROM).
+        if _scenario().get("rom") != "other":
+            m[0xF556:0xF56E] = bytes([0xEA]) * 24
+            m[0xF969:0xF979] = bytes([0xEA]) * 16
+        return m
     return bytearray(_bytes(p))
 
 
@@ -89,6 +95,28 @@ def _sector_job(code, track, sector, m, disk):
             m[0x0500:0x0600] = f.read(256)
         else:
             f.write(bytes(m[0x0500:0x0600]))
+
+
+def _job_from_table(code, track, sector, m, disk):
+    """scenario["job_errors"]: $B0 (seek) and $80 (read) answer from the image's error
+    table, as a damaged disk would: a seek fails with the track's code when no sector there
+    reads (or the track is beyond the image), a read with the sector's code; OK (1) and a
+    checksum error (5) put the sector's bytes in buffer 2. Returns the result byte."""
+    img = _bytes(disk)
+    tracks = {174848: 35, 175531: 35, 196608: 40, 197376: 40}.get(len(img), 35)
+    blocks = sum(_SPT[:tracks])
+    table = img[blocks * 256:] if len(img) > blocks * 256 else None
+    if track > tracks:
+        return 0x03
+    first = sum(_SPT[:track - 1])
+    codes = list(table[first:first + _SPT[track - 1]]) if table else [1] * _SPT[track - 1]
+    codes = [c or 1 for c in codes]             # 0 in a table means OK too
+    if code == 0xB0:
+        return 1 if any(c in (1, 5) for c in codes) else codes[0]
+    if codes[sector] in (1, 5):
+        off = (first + sector) * 256
+        m[0x0500:0x0600] = img[off:off + 256]
+    return codes[sector]
 
 
 def _dos_dir_sectors(img):
@@ -206,6 +234,8 @@ def cbmctrl(args, sc):
             code, track, sector = data[0], m[0x000A], m[0x000B]
             _log("jobs.log", f"{code:02x} {track} {sector}")
             res = sc.get("job_results", {}).get(f"{code:02x}")
+            if res is None and sc.get("job_errors") and code in (0x80, 0xB0) and sc.get("disk"):
+                res = _job_from_table(code, track, sector, m, sc["disk"])
             if res is None:
                 res = 0x08 if code in (0xE0, 0x90) and sc.get("write_protected") else 0x01
             if res == 0x01 and code in (0x80, 0x90) and sc.get("disk"):
