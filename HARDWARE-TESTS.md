@@ -215,6 +215,14 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
     4 lost; 17 sectors differ from the 1541's run: 18/9 read right on the 1571 (three identical failures on the
     1541), 29/4 and 33/8 right only on the 1541, and most kept sectors break at another byte (30/1 at 52 vs 73).
     So a "fixed" defect reads differently in another drive: merging passes from several drives pays.
+  - The flippy's good side (formatted REUSE by the 1541, Test for reuse healthy, 2026-12-02 23:45) in the first
+    1571 (device 8): after three of four insertions neither the DOS (`74`, then `21,READ ERROR,18,00`) nor
+    salv.s (no sync in 0.7 s on track 18) found anything; once it came right by itself and a full salvage read
+    683/683 (11 min 42 s). The SALVTEST side read fine in the same drive in between. The second 1571 (device 9)
+    read the good side at once after three of three insertions. Looks like the first 1571 not turning or gripping
+    this side properly (a guess; not heard).
+  - Erase 1–40 on the second 1571 from the shell (1541 mode, ROM check by sums passed): 22 s. The DOS then
+    answered `21,READ ERROR,82,01` (track 82 on a 1541-format disk: not understood).
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
@@ -226,5 +234,4 @@ Tick each with the date and version when seen; delete the line once it's in a da
 - [ ] Disk → Format…: the window title and status give the track count (35, or 40 with -x)
 - [ ] Test for reuse: "Erasing all 40 tracks, including any old format beyond track 35…" and "Formatting as
       NAME,ID with 35 tracks…" (the full run on 2026-12-02 used the older wording)
-- [ ] 1571 (1541 mode): Erase on a sacrificial disk (Salvage done 2026-12-03)
 
