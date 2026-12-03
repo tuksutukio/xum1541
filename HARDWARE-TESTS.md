@@ -231,6 +231,11 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   the lever makes no difference. `$1C` latched every change and a directory listing cleared it. After a reset the
   DOS reports a change by itself (the first dialog after Write image's closing reset). Disk change detection built on
   this and tested by Antti: out → dialog, Escape reads nothing, Space/Enter list, no dialog after Write image.
+- **2026-12-03, 1541, hand tests of disk change detection (02:20–02:50):** a write-protected disk (opaque tape):
+  dialog on removal, Space listed it; Make first refused (`26`), directory unchanged, but a directory backup was
+  saved first (OPEN.md); Erase refused. A quick swap: one dialog, the right disk listed. Escape, then a swap: no
+  second dialog, Refresh listed. Power cycle: dialog, listed. The disk pulled out twice during Read image:
+  `d64copy`'s retries rode it out (682/683, only 11/20 lost), the app didn't notice (OPEN.md).
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
