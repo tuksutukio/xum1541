@@ -9,6 +9,20 @@ The "UI layout" and "lockup" sections moved here on 2026-10-15 from Claude's per
 
 ## Running
 
+- **Disk change detection (2026-12-03):** while the bus is idle the app reads WPSW (`$1C`) and LWPT (`$1E`) every
+  second (`read_disk_flags`, quiet: not logged) on a 1541/1570; it isn't an operation, it holds `_bus_lock`, which
+  `_start_op` waits for. The 1541 ROM's END (`$F99C`) latches every change of the write-protect sensor in `$1C`;
+  the DOS clears it when it reads the BAM. Measured on the 1541: every insertion and removal passes through
+  "blocked" (bit 4 = 0), write-protected or not; an empty drive and a seated write-enabled disk both read 1; the
+  lever isn't sensed. So a change brings a dialog (OK/Enter/Space reads, Escape doesn't), never an automatic read:
+  an empty drive makes the DOS retry with head movement. After a listing with no readable disk the app clears `$1C`
+  (`clear_disk_flag`); a flag set since the app's last `cbmctrl reset` (`RESET_COUNT`, counted in `_run_bounded`)
+  is cleared without asking, since a reset makes the DOS report a change. Tested in `tests/test_disk_watch.py`.
+- **Knowing what's in the drive** (2026-12-03, after a night of mixed-up disk sides; Antti: "this is how floppies
+  get lost"): Claude names disk sides by their content (`SALVTEST`, `BLANK`) and says each side's new name after
+  anything destructive; before a drive step it makes sure it knows what's in the drive (asks in plain words when
+  unsure) and checks with a listing that the expected disk is there, stopping on a mismatch. Antti's marking: a
+  frowning face in white marker on a bad side; a good side has a checkmark or nothing ("frown means bad").
 - **Long drive jobs run in the background** (Antti, 2026-12-02: their live output rarely means much to him, and he
   wants to say what crosses his mind without interrupting anything): formats, image writes and reads, health checks,
   salvages and test runs longer than about 30 s start with `run_in_background`; report when they finish and keep

@@ -135,7 +135,7 @@ class Erase(FakeTools):
         ok, msg = d.erase_tracks(list(range(1, 41)))
         self.assertFalse(ok)
         self.assertIn("reports write protect, so nothing was erased", msg)
-        self.assertIn("An empty drive can report this too", msg)
+        self.assertIn("A disk not fully in reads as protected", msg)
         self.assertEqual([j for j in self.jobs() if j[0] == 0xE0], [(0xE0, 1)])
 
     def test_1541_skips_the_mode_switch(self):
