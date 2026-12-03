@@ -7,6 +7,13 @@ from _common import FakeTools, d
 from test_busy import BusyApp
 
 
+class Gist(__import__("unittest").TestCase):
+    def test_first_clause(self):
+        self.assertEqual(d.status_gist("drive 8 reports write protect, so nothing was erased. Are you sure"),
+                         "drive 8 reports write protect")
+        self.assertEqual(d.status_gist("cancelled"), "cancelled")
+
+
 class Flags(FakeTools):
     def test_read_and_clear(self):
         self.scenario()
@@ -61,6 +68,7 @@ class Watch(FakeTools, BusyApp):
             d._NO_DISK.clear()
         self.assertEqual(self.app.cbm_pane._hdr.get(), "8:  no readable disk")
         self.assertEqual(d.read_disk_flags("8"), (0, 0x10))
+        self.assertEqual(self.app._sv.get(), "No disk in drive 8 (or one it can't read).")
         self.assertFalse(self.app._watch_quiet)
 
     def test_escape_reads_nothing(self):

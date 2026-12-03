@@ -741,6 +741,13 @@ def duration_text(seconds):
     return f"{m} min {s} s" if m else f"{s} s"
 
 
+def status_gist(text):
+    """The first clause of a message, for the status bar (Antti, 2026-12-03: long texts ran
+    under the busy dot; the full text stays in the dialog or progress window)."""
+    first = re.split(r"[,.;:]\s", text.strip(), maxsplit=1)[0].rstrip(".")
+    return first
+
+
 def format_check(name):
     """None when the disk lists under `name` after a format, else what to say. cbmforng's
     exit code isn't enough: on an empty drive it exited 0, printed `00, OK,00,00` and
@@ -752,8 +759,7 @@ def format_check(name):
         return None
     return (f"the formatter reported success, but drive {DRIVE} " +
             (f'lists the disk as "{cbm_display(got)}"' if got else "shows no readable disk") +
-            " afterwards. Are you sure there is a write-enabled disk in the drive, with the lever "
-            "closed?")
+            " afterwards. Is there a write-enabled disk in the drive, with the lever closed?")
 
 
 def image_file_data(img, t, s):
@@ -1089,9 +1095,9 @@ def erase_tracks(tracks, on_progress=None, proc_store=None, cancel_event=None):
                 # A disk not fully in blocks the sensor and reads as protected (measured on the
                 # 1541, 2026-12-03; an empty drive reads write-enabled), so the message doesn't
                 # blame the disk alone.
-                return False, (f"drive {DRIVE} reports write protect, so nothing was erased. Are you "
-                               "sure there is a write-enabled disk in the drive, fully in and with "
-                               "the lever closed? A disk not fully in reads as protected") if i == 0 else \
+                return False, (f"drive {DRIVE} reports write protect, so nothing was erased. Is there "
+                               "a write-enabled disk in the drive, fully in and with the lever "
+                               "closed? A disk not fully in reads as protected") if i == 0 else \
                               f"write protect at track {t}"
             if r != 0x01:
                 if cancel_event is not None and cancel_event.is_set():
@@ -3615,7 +3621,12 @@ class DiskMasher(tk.Tk):
 
         def run():
             raw = cbm_dir(DRIVE)
-            self.after(0, lambda: self.cbm_pane._apply_dir(raw))
+
+            def done():
+                self._set_status("")
+                if not self.cbm_pane._apply_dir(raw):   # it says itself when there's no disk
+                    self._set_status(f"Disk changed in drive {DRIVE}: listed.")
+            self.after(0, done)
         self._start_op("Refreshing", run)
 
     def _watch_listed(self, raw):
@@ -5139,7 +5150,7 @@ class DiskMasher(tk.Tk):
                         "may be partly erased; erase again to finish the job.")
                     return
                 if not ok:
-                    self._set_status(f"Erase failed: {msg}.")
+                    self._set_status(f"Erase failed: {status_gist(msg)}.")
                     messagebox.showerror("Erase failed", f"Erase failed: {msg}.")
                     self.cbm_pane.refresh()
                     return
@@ -5421,7 +5432,8 @@ class DiskMasher(tk.Tk):
                 if prep:
                     _append(f"\n{prep}.\n")
                     prog.title("Health check failed")
-                    self._set_status(prep + ".")
+                    self._set_status(prep.split(":")[0] + ": " + status_gist(prep.split(":", 1)[1]) + "."
+                                     if ":" in prep else prep + ".")
                     prog._finish()
                     self.cbm_pane.refresh()
                     return
