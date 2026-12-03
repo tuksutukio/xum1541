@@ -223,6 +223,14 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
     this side properly (a guess; not heard).
   - Erase 1–40 on the second 1571 from the shell (1541 mode, ROM check by sums passed): 22 s. The DOS then
     answered `21,READ ERROR,82,01` (track 82 on a 1541-format disk: not understood).
+- **2026-12-03, 1541, the write-protect sensor and the disk-change flag (01:00–02:15):** `$1C00` bit 4 read with
+  `cbmctrl download`, disk moved by hand step by step. Write-enabled disk: out 1, barely in 1, half-way 0, at the
+  spring 0, in unlatched 1, latched 1 (removal the same in reverse). Write-protected disk (opaque construction tape and
+  black marker; its old tab let light through): out 1, barely in 0, half-way 0, at the spring 0, in 0. So every
+  insertion and removal passes 0; empty and a seated write-enabled disk both read 1 (the SAMS CD4 folder p.17 agrees);
+  the lever makes no difference. `$1C` latched every change and a directory listing cleared it. After a reset the
+  DOS reports a change by itself (the first dialog after Write image's closing reset). Disk change detection built on
+  this and tested by Antti: out → dialog, Escape reads nothing, Space/Enter list, no dialog after Write image.
 
 ## Hand tests waiting (changed, not yet seen on screen)
 

@@ -88,6 +88,11 @@ selection. The divider between the panes can be dragged; window size and divider
   ID. A 1541 can't sense a disk, so an unformatted or badly damaged one says the same. **directory unreadable**
   means a disk is there but its directory track doesn't read. The status bar adds a note to what it
   already says (the bus and the drive model): "No disk in drive 8", or the drive's error.
+- **Disk changes are noticed** on a 1541 or 1570: when a disk goes in or comes out, the header says "disk
+  changed" and a dialog asks you to close the lever and press OK (Enter or Space also work) to read the directory.
+  Escape reads nothing; Drive → Refresh does it later. Diskmasher never reads by itself after a change: with no disk
+  in, the drive would only rattle its head. It can't tell a disk going in from one coming out, or sense the lever,
+  so the read shows which it was.
 
 ## Files: write, read, scratch, rename, copy, make first
 

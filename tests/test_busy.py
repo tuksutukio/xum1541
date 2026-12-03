@@ -21,6 +21,7 @@ class BusyApp(unittest.TestCase):
                      "_build_busy_indicator", "_blink"):
             setattr(app, name, getattr(d.DiskMasher, name).__get__(app))
         app._ops, app._op_label, app._refresh_pending, app._local_ops = 0, "", False, 0
+        app._bus_lock = threading.Lock()
         app.IDLE_GREEN, app.BUSY_RED = d.DiskMasher.IDLE_GREEN, d.DiskMasher.BUSY_RED
         app.NO_DRIVE_GREY, app._have_drives = d.DiskMasher.NO_DRIVE_GREY, True
         app._build_busy_indicator(app)

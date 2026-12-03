@@ -694,6 +694,45 @@ def format_disk(name, disk_id, proc_store=None, cancel_event=None, tracks=35):
     return lines[-1] if lines else f"cbmforng exit code {rc}"
 
 
+# --- Disk change detection (2026-12-03) ---
+# The 1541 DOS latches every change of the write-protect sensor in WPSW ($1C), keeps the
+# sensor's last state in LWPT ($1E, bit 4) and clears $1C when it reads the BAM (ROM END
+# routine $F99C; c64-inside-commodore-dos p.219, p.281). Measured on Antti's 1541
+# (HARDWARE-TESTS.md 2026-12-03): every insertion and every removal flips the sensor at least
+# once, write-protected disks included; an empty drive and a seated write-enabled disk both
+# read 1; the lever isn't sensed, and in from out can't be told by the sensor. So no
+# automatic read: an empty drive makes the DOS retry with head movement (Antti, 2026-12-03:
+# "auto-refresh after removal causes head-banging"); a dialog asks first. 1541 and 1570 only
+# for now: the 1571's own mode and other drives may keep these elsewhere (OPEN.md).
+DISK_WATCH_EVERY = 1000         # ms between polls (Antti, 2026-12-03: 1 s; the drive latches changes anyway)
+DISK_WATCH_MODELS = ("1540 or 1541", "1541", "1570")
+
+
+def read_disk_flags(drive=None):
+    """(WPSW, LWPT) from the drive, or None. One quiet M-R of 3 bytes, no motor."""
+    drive = drive or DRIVE
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "flags.bin")
+        r = _run_bounded(["cbmctrl", "download", drive, "0x1c", "3", path], 5, quiet=True)
+        if r is None or r[0] != 0 or not os.path.exists(path):
+            return None
+        b = _read_bytes(path)
+    return (b[0], b[2] & 0x10) if len(b) == 3 else None
+
+
+def clear_disk_flag(drive=None):
+    """WPSW back to 0 after a refresh that found no readable disk: the DOS couldn't read a
+    BAM, so it didn't, and the flag would stay 1, hiding the next insertion. Safe then: with
+    no readable disk there's no BAM the DOS should re-read, and the next insertion sets it
+    again. One byte written to drive RAM."""
+    drive = drive or DRIVE
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "zero.bin")
+        with open(path, "wb") as f:
+            f.write(b"\x00")
+        _run_bounded(["cbmctrl", "upload", drive, "0x1c", path], 5, quiet=True)
+
+
 def duration_text(seconds):
     """A duration as minutes and seconds, "16 min 18 s" (Antti, 2026-12-03: no decimal
     minutes; in Finland, and Europe generally, only seconds take fractions)."""
@@ -1047,11 +1086,12 @@ def erase_tracks(tracks, on_progress=None, proc_store=None, cancel_event=None):
                 return False, f"drive stopped answering at track {t}"
             r = _drive_job(0xE0, tmp, proc_store, cancel_event)
             if r == 0x08:
-                # An empty drive can say this too (2026-12-02, 1541: twice, though once an erase
-                # of the empty drive ran through), so the message doesn't blame the disk alone.
+                # A disk not fully in blocks the sensor and reads as protected (measured on the
+                # 1541, 2026-12-03; an empty drive reads write-enabled), so the message doesn't
+                # blame the disk alone.
                 return False, (f"drive {DRIVE} reports write protect, so nothing was erased. Are you "
-                               "sure there is a write-enabled disk in the drive, with the lever "
-                               "closed? An empty drive can report this too") if i == 0 else \
+                               "sure there is a write-enabled disk in the drive, fully in and with "
+                               "the lever closed? A disk not fully in reads as protected") if i == 0 else \
                               f"write protect at track {t}"
             if r != 0x01:
                 if cancel_event is not None and cancel_event.is_set():
@@ -2115,10 +2155,20 @@ def _stop_proc(proc, grace=3.0):
         pass
 
 
-def _run_bounded(cmd, timeout, proc_store=None):
+# Every `cbmctrl reset` the app sends: a reset restarts the DOS, whose first check then
+# reports a disk change that didn't happen (2026-12-03: the dialog fired after Write image's
+# closing reset). The disk-change watch ignores, and clears, a flag set since a reset.
+RESET_COUNT = 0
+
+
+def _run_bounded(cmd, timeout, proc_store=None, quiet=False):
     """Run a short command. Returns (returncode, output), or None if it hung past `timeout`.
     Unlike subprocess.run(timeout=…), a hung process is stopped with _stop_proc, not SIGKILL.
-    With proc_store, the process sits in proc_store[0] while it runs, so Cancel can stop it."""
+    With proc_store, the process sits in proc_store[0] while it runs, so Cancel can stop it.
+    quiet: not logged when it works (the disk-change poll, every second)."""
+    global RESET_COUNT
+    if cmd[:2] == ["cbmctrl", "reset"]:
+        RESET_COUNT += 1
     started = time.monotonic()
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -2129,7 +2179,8 @@ def _run_bounded(cmd, timeout, proc_store=None):
         proc_store[0] = proc
     try:
         out, _ = proc.communicate(timeout=timeout)
-        log_cmd(cmd, started, f"exit {proc.returncode}", out)
+        if not quiet or proc.returncode != 0:
+            log_cmd(cmd, started, f"exit {proc.returncode}", out)
         return proc.returncode, out
     except subprocess.TimeoutExpired:
         _stop_proc(proc)
@@ -3090,6 +3141,7 @@ class CbmDirPane(ttk.Frame):
 
     def set_drives(self, drives):
         """Rebuild the drive choices under Detect/Refresh from [(unit, model)]."""
+        self.models = dict(drives)          # for the disk-change watch
         m = self._drive_menu
         if m.index("end") is not None and m.index("end") > 2:
             m.delete(3, "end")
@@ -3106,6 +3158,9 @@ class CbmDirPane(ttk.Frame):
     def _apply_dir(self, raw):
         """Apply a raw cbm_dir result to the UI. Must be called on the main thread.
         Returns True when it reported an error in the status bar itself."""
+        app = self.winfo_toplevel()
+        if hasattr(app, "_watch_listed"):
+            app.after(0, lambda: app._watch_listed(raw))
         problem = None if raw.startswith("Error") else dir_drive_error(raw)
         if problem:
             # No disk, or no directory to show (Antti, 2026-12-02): say so in place of the
@@ -3207,6 +3262,14 @@ class DiskMasher(tk.Tk):
         global STALL_HOOK               # a stalled tool's retry shows in the status bar at once
         STALL_HOOK = lambda msg: self.after(0, lambda: self._set_status(msg))
         self._refresh_pending = False
+        # Disk change detection: a poll every DISK_WATCH_EVERY ms while the bus is idle. It
+        # isn't an operation (no busy dot, menus stay usable); it holds _bus_lock for its
+        # 0.05 s read, and an operation waits for that lock before its first command.
+        self._bus_lock = threading.Lock()
+        self._watch_busy = False
+        self._watch_quiet = False       # a change was seen: quiet until the next listing
+        self._watch_resets = RESET_COUNT    # resets sent up to the last listing
+        self.after(DISK_WATCH_EVERY, self._watch_disk)
         self.geometry("1100x660+120+80")
         self.minsize(750, 420)
         self._build_toolbar()
@@ -3469,12 +3532,102 @@ class DiskMasher(tk.Tk):
 
         def wrapper():
             try:
+                with self._bus_lock:        # a disk-change poll may be reading: let it finish
+                    pass
                 if fresh:
                     reset_and_settle()
                 target()
             finally:
                 self.after(0, lambda: self._end_op(local))
         threading.Thread(target=wrapper, daemon=True).start()
+
+    def _watch_disk(self):
+        """Disk change detection, on the Tk thread every DISK_WATCH_EVERY ms: when the bus is
+        idle and the drive is a 1541 or 1570, read WPSW and the sensor in a thread (quietly),
+        then act on disk_watch_step's answer."""
+        self.after(DISK_WATCH_EVERY, self._watch_disk)
+        model = getattr(self.cbm_pane, "models", {}).get(DRIVE, "")
+        if (self._watch_busy or self._ops or self._refresh_pending or not self._have_drives
+                or model not in DISK_WATCH_MODELS):
+            return
+        self._watch_busy = True
+        drive = DRIVE
+
+        resets = self._watch_resets
+
+        def run():
+            flags = None
+            try:
+                with self._bus_lock:
+                    if not self._ops:
+                        flags = read_disk_flags(drive)
+                        if flags and flags[0] and RESET_COUNT != resets:
+                            clear_disk_flag(drive)      # set by a reset's DOS start, not a disk
+                            flags = None
+                            self.after(0, lambda: setattr(self, "_watch_resets", RESET_COUNT))
+            finally:
+                self.after(0, lambda: self._watch_result(drive, flags))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _watch_result(self, drive, flags):
+        self._watch_busy = False
+        if flags is None or drive != DRIVE or self._ops or self._watch_quiet or not flags[0]:
+            return
+        self._watch_quiet = True
+        self.cbm_pane._hdr.set(f"{DRIVE}:  disk changed")
+        log_event(f"--- disk change seen on drive {DRIVE}")
+        self._disk_change_dialog()
+
+    def _disk_change_dialog(self):
+        """Modal: OK (default; Enter or Space) reads the directory, Escape or closing doesn't
+        (the header then says "disk changed" until the next listing)."""
+        dlg = tk.Toplevel(self)
+        dlg.title("Disk change")
+        dlg.resizable(False, False)
+        dlg.transient(self)
+        ttk.Label(dlg, padding=(16, 14, 16, 6), justify="left",
+                  text=f"Disk change detected in drive {DRIVE}.\n\n"
+                       "Close the lever, then OK to read the directory.").pack()
+        ok = ttk.Button(dlg, text="OK", default="active")
+        ok.pack(pady=(4, 12))
+
+        def read():
+            dlg.destroy()
+            self._watch_refresh()
+
+        def later():
+            dlg.destroy()
+            self._set_status(f"Disk changed in drive {DRIVE}: Drive → Refresh when it's in.")
+        ok.configure(command=read)
+        for key in ("<Return>", "<KP_Enter>", "<space>"):
+            dlg.bind(key, lambda e: read())
+        dlg.bind("<Escape>", lambda e: later())
+        dlg.protocol("WM_DELETE_WINDOW", later)
+        dlg.read, dlg.later = read, later         # for the tests
+        dlg.grab_set()
+        _take_focus(dlg)
+        ok.focus_set()
+
+    def _watch_refresh(self):
+        if self._ops:
+            self._refresh_pending = True
+            return
+
+        def run():
+            raw = cbm_dir(DRIVE)
+            self.after(0, lambda: self.cbm_pane._apply_dir(raw))
+        self._start_op("Refreshing", run)
+
+    def _watch_listed(self, raw):
+        """After every listing (CbmDirPane._apply_dir): the watch listens again. With no
+        readable disk the DOS couldn't read a BAM, so WPSW stays set and would hide the next
+        insertion: clear it (safe then, see clear_disk_flag)."""
+        self._watch_quiet = False
+        self._watch_resets = RESET_COUNT
+        model = getattr(self.cbm_pane, "models", {}).get(DRIVE, "")
+        if model in DISK_WATCH_MODELS and (raw.startswith("Error") or dir_drive_error(raw)) \
+                and raw not in (NO_DRIVE,) and not raw.startswith(f"Error: drive {DRIVE} doesn't answer"):
+            self._start_op("Clearing the disk-change flag", lambda: clear_disk_flag(DRIVE))
 
     def _end_op(self, local=False):
         if local:
