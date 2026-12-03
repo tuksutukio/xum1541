@@ -242,14 +242,13 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   image ended twice with `29 DISK ID MISMATCH` on every listing until a reinsert; the same format + write from the
   shell, without the app, listed fine. The drive's RAM showed why: after a reset the DOS's ID (`$12/$13`) is `00 00`,
   learnt from the BAM at the next command because the reset sets WPSW; the app's disk-change poll cleared WPSW after
-  its own resets, so the DOS never re-read the BAM. Fixed: the poll now ignores that flag instead.
+  its own resets, so the DOS never re-read the BAM. Fixed: the poll now ignores that flag instead. Seen fixed in
+  the app (b974c65, 20:41): Write image, then the directory listed at once, no dialog.
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
 Tick each with the date and version when seen; delete the line once it's in a dated entry above.
 
-- [ ] Write image (with or without Pre-format) on the 1541: the directory lists right after it, no `29 DISK ID
-      MISMATCH`, and no disk-change dialog
 - [ ] Write image with Pre-format: the window says "Formatting the disk in drive 8 with 35 (or 40) tracks…", and
       the after-format check stops the write when the disk doesn't list under the image's name (empty drive)
 - [ ] Rebuild with format: "Formatting with 35 tracks…", the after-format check passes on a normal disk
