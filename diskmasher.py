@@ -114,9 +114,30 @@ def log_event(text):
         pass
 
 
+# The last error a command reported, for the status bar's raw view (Antti, 2026-12-03: a
+# click on an error in the status bar shows what the drive, opencbm or the xum1541 said).
+LAST_RAW_ERROR = None       # {"time": monotonic, "text": "cbmctrl dir 8: 29, disk id mismatch,18,01"}
+_RAW_ERROR_LINE = re.compile(r"^\s*([2-7]\d), ?\w|\[Fatal\]|USB error|LIBUSB_ERROR|\berror\b", re.I)
+
+
+def raw_error_line(lines, outcome):
+    """The line of a command's output that tells what went wrong, or None: a DOS error
+    (codes 20–79), an opencbm [Fatal], a USB error; else the last line of a failed run."""
+    hits = [l for l in lines if _RAW_ERROR_LINE.search(l) and not l.lower().startswith("00,")]
+    if hits:
+        return hits[-1]
+    failed = not str(outcome).startswith("exit 0")
+    return (lines[-1] if lines else str(outcome)) if failed else None
+
+
 def log_cmd(cmd, started, outcome, output=""):
     """Log a finished command: duration, outcome (exit code, 'HUNG', 'stopped'…), last lines."""
+    global LAST_RAW_ERROR
     lines = [l.strip() for l in (output or "").replace("\r", "\n").splitlines() if l.strip()]
+    err = raw_error_line(lines, outcome)
+    if err:
+        name = " ".join(map(str, cmd[:3])) if cmd else "?"
+        LAST_RAW_ERROR = {"time": time.monotonic(), "text": f"{name}: {err}"}
     tail  = " | ".join(lines[-3:])
     log_event(f"{' '.join(map(str, cmd))}  [{time.monotonic() - started:.1f}s, {outcome}]"
               + (f"  {tail}" if tail else ""))
@@ -3494,9 +3515,17 @@ class DiskMasher(tk.Tk):
         ttk.Separator(self, orient="horizontal").pack(fill="x", side="bottom")
         self._build_busy_indicator(bar).pack(side="right")
         self._sv = tk.StringVar(value="Ready.  |  Multi-select: shift-click or cmd-click")
-        ttk.Label(bar, textvariable=self._sv, anchor="w").pack(fill="x", side="left", expand=True)
+        # width=1: the label takes the room left of the dot and clips a long text, instead of
+        # pushing it under the dot (Antti, 2026-12-03).
+        lbl = ttk.Label(bar, textvariable=self._sv, anchor="w", width=1)
+        lbl.pack(fill="x", side="left", expand=True)
+        lbl.bind("<Button-1>", lambda e: self._toggle_raw_error())
+        self._status_text, self._raw_showing = self._sv.get(), False
 
     IDLE_GREEN, BUSY_RED, NO_DRIVE_GREY = "#27ae60", "#d62c1a", "#9a9a9a"
+    # Idle after an operation that ended with an error: a click on the status bar shows it
+    # (Antti, 2026-12-03).
+    ERROR_YELLOW = "#e6b800"
 
     def _build_busy_indicator(self, parent):
         """A dot at the right of the status bar: flashing red while a drive operation runs
@@ -3528,6 +3557,7 @@ class DiskMasher(tk.Tk):
         starts with a reset (disk check, d64copy, erase, Make first, Format) don't need it."""
         self._ops += 1
         if self._ops == 1:
+            self._op_started = time.monotonic()     # the raw error view shows errors since
             self._op_label = label
             self._stalls_at_start = STALL_COUNT
             self._show_busy(True)
@@ -3665,9 +3695,12 @@ class DiskMasher(tk.Tk):
         if self._busy_blink:
             self.after_cancel(self._busy_blink)
             self._busy_blink = None
+        err = LAST_RAW_ERROR and LAST_RAW_ERROR["time"] >= getattr(self, "_op_started", 0)
         self._busy_dot.itemconfigure(self._busy_oval, state="normal",
                                      fill=self.BUSY_RED if busy else
-                                     self.IDLE_GREEN if self._have_drives else self.NO_DRIVE_GREY)
+                                     self.NO_DRIVE_GREY if not self._have_drives else
+                                     getattr(self, "ERROR_YELLOW", self.IDLE_GREEN) if err else
+                                     self.IDLE_GREEN)
         if busy:
             self._blink()
 
@@ -3690,7 +3723,22 @@ class DiskMasher(tk.Tk):
                 w.destroy()
 
     def _set_status(self, msg):
+        """Any new status replaces the raw error view at once."""
+        self._status_text, self._raw_showing = msg, False
         self._sv.set(msg)
+
+    def _toggle_raw_error(self):
+        """A click on the status bar: show the raw error behind it (what the drive, opencbm or
+        the xum1541 said, LAST_RAW_ERROR), if one came since the latest operation began;
+        another click brings the status back. Nothing happens without an error."""
+        if self._raw_showing:
+            self._raw_showing = False
+            self._sv.set(self._status_text)
+            return
+        err = LAST_RAW_ERROR
+        if err and err["time"] >= getattr(self, "_op_started", 0):
+            self._raw_showing = True
+            self._sv.set(err["text"])
 
     def _make_spinner(self, message):
         """Small progress overlay with no cancel. Returns close_fn. Not modal: the busy flag

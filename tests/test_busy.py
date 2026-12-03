@@ -78,7 +78,7 @@ class BusyApp(unittest.TestCase):
         """The dot's colour, "red" or "green" (it flashes while red)."""
         fill = self.app._busy_dot.itemcget(self.app._busy_oval, "fill")
         return {d.DiskMasher.BUSY_RED: "red", d.DiskMasher.IDLE_GREEN: "green",
-                d.DiskMasher.NO_DRIVE_GREY: "grey"}[fill]
+                d.DiskMasher.NO_DRIVE_GREY: "grey", d.DiskMasher.ERROR_YELLOW: "yellow"}[fill]
 
     def states(self):
         bs = self.app.cbm_pane._menubuttons + [self.app.fs_pane._write_btn]
