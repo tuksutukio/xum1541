@@ -17,7 +17,9 @@ The "UI layout" and "lockup" sections moved here on 2026-10-15 from Claude's per
   lever isn't sensed. So a change brings a dialog (OK/Enter/Space reads, Escape doesn't), never an automatic read:
   an empty drive makes the DOS retry with head movement. After a listing with no readable disk the app clears `$1C`
   (`clear_disk_flag`); a flag set since the app's last `cbmctrl reset` (`RESET_COUNT`, counted in `_run_bounded`)
-  is cleared without asking, since a reset makes the DOS report a change. Tested in `tests/test_disk_watch.py`.
+  is ignored until the next listing, since a reset makes the DOS report a change. Never cleared: the DOS forgets
+  the disk ID at a reset and learns it from the BAM on its next command because of that flag; clearing it gave
+  `29 DISK ID MISMATCH` on every listing until a reinsert (2026-12-03). Tested in `tests/test_disk_watch.py`.
 - **Knowing what's in the drive** (2026-12-03, after a night of mixed-up disk sides; Antti: "this is how floppies
   get lost"): Claude names disk sides by their content (`SALVTEST`, `BLANK`) and says each side's new name after
   anything destructive; before a drive step it makes sure it knows what's in the drive (asks in plain words when
