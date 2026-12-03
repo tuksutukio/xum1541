@@ -3598,9 +3598,12 @@ class DiskMasher(tk.Tk):
                     if not self._ops:
                         flags = read_disk_flags(drive)
                         if flags and flags[0] and RESET_COUNT != resets:
-                            clear_disk_flag(drive)      # set by a reset's DOS start, not a disk
+                            # Set by our own reset, not a disk: ignored until the next listing,
+                            # never cleared. The DOS forgets the disk ID at a reset (00 00) and
+                            # learns it from the BAM on its next command, because of this flag;
+                            # clearing it made every listing fail with 29 DISK ID MISMATCH
+                            # until the disk was reinserted (2026-12-03, after Write image).
                             flags = None
-                            self.after(0, lambda: setattr(self, "_watch_resets", RESET_COUNT))
             finally:
                 self.after(0, lambda: self._watch_result(drive, flags))
         threading.Thread(target=run, daemon=True).start()

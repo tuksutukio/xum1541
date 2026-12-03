@@ -91,7 +91,7 @@ class AfterReset(FakeTools, BusyApp):
         app.cbm_pane = d.CbmDirPane(self.root)
         app.cbm_pane.models = {"8": "1540 or 1541"}
         app._have_drives = True
-        for name in ("_watch_disk", "_watch_result"):
+        for name in ("_watch_disk", "_watch_result", "_watch_listed"):
             setattr(app, name, getattr(d.DiskMasher, name).__get__(app))
         app._watch_busy, app._watch_quiet, app._watch_resets = False, False, d.RESET_COUNT
         self.dialogs = []
@@ -101,17 +101,23 @@ class AfterReset(FakeTools, BusyApp):
         BusyApp.tearDown(self)
         FakeTools.tearDown(self)
 
-    def test_a_flag_set_after_a_reset_is_cleared_not_shown(self):
+    def test_a_flag_set_after_a_reset_is_left_for_the_dos(self):
+        """Not cleared: the DOS needs it to re-read the BAM and learn the disk ID after a
+        reset; clearing it gave 29 DISK ID MISMATCH on every listing (2026-12-03)."""
         self.scenario()
         d._run_bounded(["cbmctrl", "reset"], 5)
-        p = self.write_file("m.bin", bytes([1, 0, 0x10]))
-        d._run_bounded(["cbmctrl", "upload", "8", "0x1c", p], 5)
-        self.app._watch_disk()
-        self.pump(lambda: not self.app._watch_busy)
+        one = self.write_file("m.bin", bytes([1, 0, 0x10]))
+        zero = self.write_file("z.bin", bytes([0]))
+        d._run_bounded(["cbmctrl", "upload", "8", "0x1c", one], 5)
+        for _ in range(2):                          # polled more than once before the listing
+            self.app._watch_disk()
+            self.pump(lambda: not self.app._watch_busy)
+            self.root.update()
         self.assertEqual(self.dialogs, [])
-        self.assertEqual(d.read_disk_flags("8"), (0, 0x10))
-        d._run_bounded(["cbmctrl", "upload", "8", "0x1c", p], 5)      # a real change later
-        self.root.update()
+        self.assertEqual(d.read_disk_flags("8"), (1, 0x10))
+        d._run_bounded(["cbmctrl", "upload", "8", "0x1c", zero], 5)   # the listing: DOS reads the BAM
+        self.app._watch_listed('0 "diskname        " 01 2a\n664 blocks free.\n')
+        d._run_bounded(["cbmctrl", "upload", "8", "0x1c", one], 5)    # a real change later
         self.app._watch_disk()
         self.pump(lambda: not self.app._watch_busy)
         self.assertEqual(self.dialogs, [1])
