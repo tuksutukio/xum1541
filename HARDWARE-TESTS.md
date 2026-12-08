@@ -77,7 +77,7 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 | Rebuild: data outside the files (asks, default No), a file listed twice kept as one | ✓ 2026-12-01 (Antti, 0.1.29935894; `crosslink_test2.d64`: No left the disk alone, Yes rebuilt; every file's data identical, CLEAN and SAME still one chain, 18/10 blank) | — | — | — |
 | Undo Sort / FB-ify (and refusals) | ✓ 2026-12-01 (Antti, 0.1.29935954–29935965: FB-ify undone, second undo refused, Sort undo refused after a new file, done after scratching it) | — | — | — |
 | Rename disk | ✓ 2026-12-01 (Antti, 0.1.29935971) | — | — | — |
-| Cancel during a health check | ✓ 2026-12-01 (at track 11; "Cancelled after N tracks" added afterwards, 8ee916f) | — | — | — |
+| Cancel during a health check | ✓ 2026-12-01 (at track 11; "Cancelled after N tracks" added afterwards, 48a3ab5) | — | — | — |
 | Check health, save what was read | ✓ 2026-12-01 (0.1.29936008: 175531-byte image, error table all OK, 6 files) | — | — | — |
 | Cancel during a disk check | ✓ 2026-11-26 | — | — | — |
 | Cancel during an image read | ✓ 2026-12-01 (at track 10: SIGTERM → bus OK in 4 s, partial kept as `-incomplete.d64`) | ✓ 2026-11-25 (a 1571; unit not recorded) | | — |
@@ -243,24 +243,24 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   shell, without the app, listed fine. The drive's RAM showed why: after a reset the DOS's ID (`$12/$13`) is `00 00`,
   learnt from the BAM at the next command because the reset sets WPSW; the app's disk-change poll cleared WPSW after
   its own resets, so the DOS never re-read the BAM. Fixed: the poll now ignores that flag instead. Seen fixed in
-  the app (b974c65, 20:41): Write image, then the directory listed at once, no dialog.
-- **2026-12-08, 1541, the xum1541 unplugged with the app idle (e66a766):** three failed reads in 3 s, one "watch
+  the app (ae90442, 20:41): Write image, then the directory listed at once, no dialog.
+- **2026-12-08, 1541, the xum1541 unplugged with the app idle (65aa7db):** three failed reads in 3 s, one "watch
   paused" line, then nothing; the dot grey. Plugged back, Drive → Reset listed DISKNAME, dot green.
-- **2026-12-08, 1541, the flippy's good side, hand tests of the format texts and checks (e66a766):** Write image
+- **2026-12-08, 1541, the flippy's good side, hand tests of the format texts and checks (65aa7db):** Write image
   with Pre-format (`diskname_backup.d64`): "…with 35 tracks…", the after-format check listed the empty DISKNAME,
   683/683, listed at once. Rebuild with format: asked about the image's NOTES/USERDATA cross-link at 2/0 (the
   dialog said the same thing twice; fixed after), format, check, write 683/683, read-back 683/683, 13 blocks free (one
   block more for the separate copy). Disk → Format… HANDTEST,01: title and status say 35 tracks. Test for reuse
   HANDTEST,01: erase 1–40 in 25 s, the new texts, healthy, 36–40 unformatted. The side is now HANDTEST, empty. Write
-  image with Pre-format on an empty drive (lever open, e8869f6): `cbmforng` stopped after track 1 and still exited 0
+  image with Pre-format on an empty drive (lever open, dad2161): `cbmforng` stopped after track 1 and still exited 0
   (6.9 s); the after-format check got 74, one head recovery, 74 again: "Not formatted", nothing written.
   But HANDTEST put back brought no dialog: the reset's flag was ignored until a listing that never came. Fixed
-  (e5f66f8) and re-tested: refused write, the pane refreshed (plain 74, no head recovery), insertion → dialog → listed.
-- **2026-12-08, 1541, Make first, Undo, the FB-ify buttons, long statuses (c0b5a43, d2bc848):** FB-ify/Sort
+  (c100237) and re-tested: refused write, the pane refreshed (plain 74, no head recovery), insertion → dialog → listed.
+- **2026-12-08, 1541, Make first, Undo, the FB-ify buttons, long statuses (44e671e, e3c1e7c):** FB-ify/Sort
   buttons in the new order with C64 preselected; a long status cut to its first clause. Make first on a LYKIA
   test disk meant to be write-protected went through (its tab lets light through); Undo then said there was
   nothing to undo, because the pane took the listing's joined ID+DOS-type field (`2022`) as the ID: fixed in
-  d2bc848, after which Undo restored the order. Make first on a LYKIA copy with opaque tape: refused, backup
+  e3c1e7c, after which Undo restored the order. Make first on a LYKIA copy with opaque tape: refused, backup
   marked unused; Undo didn't offer it (it named the other copy's Undo instead: same name and ID, see OPEN.md).
 
 ## Hand tests waiting (changed, not yet seen on screen)

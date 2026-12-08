@@ -458,7 +458,7 @@ its last lines of output. When a drive misbehaves, the log usually shows where.
 
 ### Which version you're running
 
-**Help → About Diskmasher** (or **About** in the app menu) shows the version, for example `0.1.29934763 (56a9b72)`:
+**Help → About Diskmasher** (or **About** in the app menu) shows the version, for example `0.1.29934763 (c9ebac1)`:
 the version number, then a number that grows with every change to the program, and the change's short id.
 `+changes` after the id means the program files have been edited since. The log records the version each time
 Diskmasher starts, so a log excerpt always says which version it came from. Mention the version when you report a

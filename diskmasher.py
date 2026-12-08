@@ -159,7 +159,7 @@ def _git(root, *args):
 
 
 def program_version(root=_HERE, files=PROGRAM_FILES):
-    """{"version", "commit", "changes", "time", "text"}, e.g. text "0.1.29895123 (56a9b72)":
+    """{"version", "commit", "changes", "time", "text"}, e.g. text "0.1.29895123 (c9ebac1)":
     VERSION, then the minutes since 1970 (UTC) at the last commit that changed the program
     files (sortable; a commit of docs or tests leaves it alone; read from git at start, as a
     commit can't hold its own id), then that commit's short id, with "+changes" when the
