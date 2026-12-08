@@ -237,7 +237,7 @@ class App(ArrangeApp):
 
     def setUp(self):
         super().setUp()
-        for name in ("_run_health", "_make_progress_window"):
+        for name in ("_run_health", "_make_progress_window", "_ask_rom"):
             setattr(self.app, name, getattr(d.DiskMasher, name).__get__(self.app))
         self.text = []
         make = self.app._make_progress_window
