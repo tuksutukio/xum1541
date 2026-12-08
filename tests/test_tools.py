@@ -272,4 +272,7 @@ class WriteType(FakeTools):
         self.assertEqual(types, list(cases.values()))
         writes = [c for c in self.calls() if c.startswith("cbmwrite")]
         self.assertTrue(writes[0].startswith("cbmwrite -f U -o f0 8 "))
-        self.assertNotIn("-f", writes[3])                       # unknown extension: cbmwrite decides
+        # Unknown extension: cbmwrite decides. Compared as arguments: the temp folder's random
+        # name sometimes holds "-f" (fakecbm-fk81pceb, 2026-12-08), the intermittent failure
+        # seen since 2026-12-01.
+        self.assertNotIn("-f", writes[3].split())
