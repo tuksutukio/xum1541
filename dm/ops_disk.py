@@ -459,21 +459,23 @@ class DiskOps:
             def done():
                 summary, _ = salvage.describe_salvage(res)     # per-track details: the map shows them
                 _append(f"\n{summary}\n")
+                if files is not None:
+                    # A blank line after the count (Antti, 2026-12-09)
+                    fsum, flines = salvage.describe_files(files)
+                    _append(f"\n{fsum}\n" + ("\n" + "\n".join(flines) + "\n" if flines else ""))
+                # Where things went, once, at the end (Antti: the image was named twice)
                 if err:
                     _append(f"\nCouldn't save the image: {err}\n")
                 elif os.path.exists(image_path):
-                    _append(f"\nSaved: {image_path}\n")
+                    _append(f"\nSaved the image: {image_path}\n")
+                    if saved:
+                        _append(f"and the {len(saved)} whole file{'s' if len(saved) != 1 else ''}: "
+                                f"{os.path.dirname(saved[0])}\n")
                     self.fs_pane._load(os.path.basename(image_path))
+                if files_err:
+                    _append(f"\nCouldn't save the whole files: {files_err}\n")
                 if raw_path:
                     _append(f"Raw reads of the sectors that didn't read cleanly: {raw_path}\n")
-                if files is not None:
-                    fsum, flines = salvage.describe_files(files)
-                    _append(f"\n{fsum}\n" + ("\n".join(flines) + "\n" if flines else ""))
-                    if saved:
-                        _append(f"\nSaved the {len(saved)} whole file{'s' if len(saved) != 1 else ''} "
-                                f"to: {os.path.dirname(saved[0])}\n")
-                    if files_err:
-                        _append(f"\nCouldn't save the whole files: {files_err}\n")
                 _append(f"\nTook {common.duration_text(time.monotonic() - started)}.\n")
                 prog.title("Salvage " + ("cancelled" if res["cancelled"] else "done"))
                 self._set_status(summary)
