@@ -256,12 +256,14 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   (6.9 s); the after-format check got 74, one head recovery, 74 again: "Not formatted", nothing written.
   But HANDTEST put back brought no dialog: the reset's flag was ignored until a listing that never came. Fixed
   (e5f66f8) and re-tested: refused write, the pane refreshed (plain 74, no head recovery), insertion → dialog → listed.
+- **2026-12-08, 1541, Make first, Undo, the FB-ify buttons, long statuses (c0b5a43, d2bc848):** FB-ify/Sort
+  buttons in the new order with C64 preselected; a long status cut to its first clause. Make first on a LYKIA
+  test disk meant to be write-protected went through (its tab lets light through); Undo then said there was
+  nothing to undo, because the pane took the listing's joined ID+DOS-type field (`2022`) as the ID: fixed in
+  d2bc848, after which Undo restored the order. Make first on a LYKIA copy with opaque tape: refused, backup
+  marked unused; Undo didn't offer it (it named the other copy's Undo instead: same name and ID, see OPEN.md).
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
 Tick each with the date and version when seen; delete the line once it's in a dated entry above.
 
-- [ ] Make first on a write-protected disk: "Not done: drive 8 reports write protect (26, WRITE PROTECT ON).
-      The disk was not changed."; then Disk → Undo offers nothing for that disk
-- [ ] FB-ify… and Sort…: machine buttons C64, C128, C16/Plus4, VIC-20, All; C64 preselected
-- [ ] A long status (e.g. Format failed on an empty drive) shows only its first clause, nothing under the dot
