@@ -274,6 +274,10 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 - **2026-12-08, 1541, DISKNAME, the package split seen running (edacfdb):** start (detect, listing), Help → About
   (0.1.29946103), the left pane (folders, a .d64 selected), Check health's dialog opened and cancelled, Drive → Reset:
   all as before.
+- **2026-12-09, 1541, DISKNAME, the operations as mixins (7b51f4a):** a file read into a folder on the left, Check
+  health started and cancelled, Sort and FB-ify dialogs opened and cancelled, Write image and Rebuild dialogs opened
+  and cancelled: all as before. File → New image…: Filename `test.xyz`, a click on d64 made it `test.d64` (the
+  NameError fixed in 10895e1 had stopped that).
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
