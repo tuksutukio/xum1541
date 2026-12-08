@@ -248,7 +248,8 @@ class App(ArrangeApp):
             self.cancel = ev
 
             def rec(t, raw=False):
-                self.text.append(t)
+                # a track-map row comes as [(text, bad)] pieces (2026-12-09)
+                self.text.append("".join(p for p, _ in t) if isinstance(t, list) else t)
                 append(t, raw)
             return prog, pbar, close_btn, rec, ps, ev
         self.windows = []
@@ -268,8 +269,8 @@ class App(ArrangeApp):
         self.scenario(disk=self.image, dos=True, d64copy={"5": {"image": bad, "out": ""}})
         dest = os.path.join(self.state, "work_health.d64")
         out = self.go(path=dest)
-        self.assertIn("Track  5: 3: 23, READ ERROR (checksum)", out)
-        self.assertIn("Track 37: not formatted", out)
+        self.assertIn("Track  5  ...c.................  20/21", out)
+        self.assertIn("Track 37  not formatted", out)
         self.assertIn("1 bad sector on 1 track (5).", out)
         self.assertTrue(self.app._sv.get().startswith("1 bad sector"))
         self.assertEqual(self.windows[-1].title(), "Disk health: problems found")

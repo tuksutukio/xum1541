@@ -401,15 +401,14 @@ class DiskOps:
         def track_line(t, codes):
             if t == 36:
                 say("Tracks 36–40, beyond the standard 35:\n")
-            got = sum(1 for c in codes if c == 0x01)
-            kept = sum(1 for c in codes if c == 0x05)
-            text = (f"{got}/{len(codes)}" + (f", {kept} with a wrong checksum" if kept else "")
-                    if got or kept else f"nothing ({health._sector_problem(codes[0])})")
-            say(f"Track {t:2}: {text}\n")
+            if t > 35 and not any(c in salvage._SALVAGE_KEEP for c in codes):
+                say(f"Track {t:2}  not formatted\n")
+            else:
+                say(health.map_row(t, codes))
             self.after(0, lambda: pbar.configure(value=t))
 
         def run():
-            say("Reading every sector with drive-side code…\n")
+            say("Reading every sector with drive-side code…\n" + health.MAP_LEGEND + "\n\n")
             res = salvage.salvage_disk(track_line, proc_store, cancel_event,
                                        confirm_rom=self._ask_rom("Salvage", cancel_event))
             err, raw_path = None, None
@@ -447,10 +446,8 @@ class DiskOps:
                         files_err = str(e)
 
             def done():
-                summary, lines = salvage.describe_salvage(res)
+                summary, _ = salvage.describe_salvage(res)     # per-track details: the map shows them
                 _append(f"\n{summary}\n")
-                if lines:
-                    _append("\n" + "\n".join(lines) + "\n")
                 if err:
                     _append(f"\nCouldn't save the image: {err}\n")
                 elif os.path.exists(image_path):
@@ -491,14 +488,11 @@ class DiskOps:
         def track_line(t, codes, stalled):
             if t == 36:
                 say("Tracks 36–40, beyond the standard 35:\n")
-            if codes is None:
-                text = "no answer"
-            elif t > 35 and not any(c == 1 for c in codes):
-                text = "not formatted"
+            hung = "(hung; reset)" if stalled else ""
+            if codes is not None and t > 35 and not any(c == 1 for c in codes):
+                say(f"Track {t:2}  not formatted" + (f"  {hung}" if hung else "") + "\n")
             else:
-                bad = [f"{s}: {health._sector_problem(c)}" for s, c in enumerate(codes) if c != 1]
-                text = "all OK" if not bad else "; ".join(bad)
-            say(f"Track {t:2}: {text}" + ("  (hung; reset)" if stalled else "") + "\n")
+                say(health.map_row(t, codes, hung))
             self.after(0, lambda: pbar.configure(value=t))
 
         def run():
@@ -517,7 +511,7 @@ class DiskOps:
             res = None
             if not prep and not cancel_event.is_set():
                 self.after(0, lambda: (pbar.stop(), pbar.configure(mode="determinate", maximum=40, value=0)))
-                say("Reading every track once, without retries…\n")
+                say("Reading every track once, without retries…\n" + health.MAP_LEGEND + "\n\n")
                 res = health.check_disk_health(40, track_line, proc_store, cancel_event)
                 if image_path and res["tracks"] and not res["empty"] and not cancel_event.is_set():
                     try:
@@ -534,8 +528,8 @@ class DiskOps:
                     if res is not None:
                         # Cancelled while reading: what was read so far still counts (a
                         # failing disk is often cancelled because it's slow).
-                        verdict, lines = health.describe_health(res)
-                        _append(f"\n{verdict}\n" + ("\n" + "\n".join(lines) + "\n" if lines else ""))
+                        verdict, _ = health.describe_health(res)
+                        _append(f"\n{verdict}\n")
                     else:
                         verdict = "Cancelled."
                         _append("\nCancelled." + (" The disk was being erased or formatted: format it "
@@ -552,10 +546,8 @@ class DiskOps:
                     prog._finish()
                     self.cbm_pane.refresh()
                     return
-                verdict, lines = health.describe_health(res)
+                verdict, _ = health.describe_health(res)       # per-track details: the map shows them
                 _append(f"\n{verdict}\n")
-                if lines:
-                    _append("\n" + "\n".join(lines) + "\n")
                 if image_path and os.path.exists(image_path):
                     _append(f"\nSaved what was read: {image_path}\n")
                     self.fs_pane._load(os.path.basename(image_path))

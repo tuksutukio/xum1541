@@ -868,6 +868,7 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
         txt = tk.Text(txt_frame, font=("Menlo", 10), state="disabled",
                       wrap="word", relief="flat", bd=0)
         txt.tag_configure("raw", wrap="none")
+        txt.tag_configure("bad", foreground="#e5484d", wrap="none")     # the track map's bad sectors
         txt.tag_configure("bullet", lmargin2=tkfont.Font(font=("Menlo", 10)).measure("• "))
         vsb = ttk.Scrollbar(txt_frame, orient="vertical", command=txt.yview)
         txt.configure(yscrollcommand=vsb.set)
@@ -897,7 +898,10 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
 
         def _append(text, raw=False):
             txt.configure(state="normal")
-            if raw:
+            if isinstance(text, list):          # [(text, bad)]: a row of the track map
+                for piece, bad in text:
+                    txt.insert(tk.END, piece, ("bad",) if bad else ("raw",))
+            elif raw:
                 txt.insert(tk.END, text, ("raw",))
             else:
                 # "• " lines get a hanging indent: wrapped lines start under the text.

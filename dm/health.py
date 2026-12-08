@@ -138,6 +138,33 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
     return res
 
 
+# One character per sector for the track map in the progress windows (Antti, 2026-12-09:
+# plain ASCII, good in the normal text colour, bad in red; "c, h and s are easy to remember").
+SECTOR_MARKS = {0x01: ".", 0x02: "h", 0x03: "s", 0x04: "d", 0x05: "c", 0x09: "k", 0x0B: "i", 0x00: " "}
+# Two lines: about 81 characters of Menlo 10 fit the 680 px progress window (measured).
+MAP_LEGEND = ("  . read   h no header   s no sync   d no data block\n"
+              "  c checksum wrong   k header checksum wrong   i wrong disk ID   x other")
+
+
+def map_row(track, codes, note=""):
+    """One track as a row of the map: [(text, bad)] pieces for the progress window, e.g.
+    "Track 15  sssss…  0/21". codes None: the read didn't answer. note: said after the count."""
+    head = f"Track {track:2}  "
+    if codes is None:
+        return [(head + "no answer" + (f"  {note}" if note else "") + "\n", False)]
+    pieces = [(head, False)]
+    for c in codes:
+        mark = SECTOR_MARKS.get(c, "x")
+        bad = c not in (0x00, 0x01)
+        if pieces[-1][1] == bad and len(pieces) > 1:
+            pieces[-1] = (pieces[-1][0] + mark, bad)
+        else:
+            pieces.append((mark, bad))
+    ok = sum(1 for c in codes if c == 0x01)
+    tail = " " * (21 - len(codes)) + f"  {ok:2}/{len(codes)}" + (f"  {note}" if note else "") + "\n"
+    return pieces + [(tail, False)]
+
+
 def extra_tracks(res):
     """What tracks 36–40 hold, from check_disk_health's result: None (not read), "none"
     (no sector read: a 35-track disk), "full" (every sector OK: a 40-track disk) or
