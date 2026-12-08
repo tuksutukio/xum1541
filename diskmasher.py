@@ -24,500 +24,13 @@ from tkinter import font as tkfont
 from dm import common
 from dm import d64
 from dm import cbm
-
-# --- Disk health check ---
-
-HEALTH_TRACK_STALL = 30     # seconds without output from a one-track read: it hangs
-
-
-def read_track_raw(track, tmp, proc_store=None, home=False, cancel_event=None):
-    """One `d64copy -s T -e T -r 0 -E always` read: no retries, so a weak sector shows as
-    an error instead of being read on the third try. Returns (codes, data, stalled): one
-    error code per sector (1 = OK, 0 = not read, else the controller's job result as in
-    _job_error) or None when no image came back; data is the track's bytes or None.
-    A whole-disk d64copy read hung on a damaged disk and left a 1541 dead until a power
-    cycle (2026-11-30), while one-track reads of the same disk never did: a no-sync track
-    gives up in 5–7 s, and a hang after an error clears with a reset.
-    home: seek track 18 and `I` after the reset, before reading. After a reset the DOS
-    learns the disk ID from the track the head is on; on a disk whose tracks 36–40 hold an
-    older format with another ID, a read of 36 left that ID learnt, and the next d64copy
-    failed with 29, DISK ID MISMATCH,18,00 (every other track 37–40, 2026-12-01)."""
-    path = os.path.join(tmp, f"t{track:02}.d64")
-    cbm.reset_and_settle()
-    if home:
-        cbm.recover_head(bump=False)
-    # A Cancel during the reset's 2 s settle: the cancel sequence owns the bus now. Starting
-    # d64copy here held the adapter while the cancel's detect ran, which then failed with
-    # LIBUSB_ERROR_ACCESS and reported no drive (2026-12-02, Check health on the 1541).
-    if cancel_event is not None and cancel_event.is_set():
-        return None, None, False
-    rc = cbm.stream_cmd(["d64copy", "-s", str(track), "-e", str(track), "-r", "0", "-E", "always",
-                     cbm.DRIVE, path], lambda t: None, proc_store, stall_after=HEALTH_TRACK_STALL)
-    raw = d64._read_bytes(path) if os.path.exists(path) else b""
-    if os.path.exists(path):
-        os.remove(path)
-    n, first = d64.SECTORS_PER_TRACK[track - 1], d64._blk(track, 0)
-    blocks = {174848: 683, 175531: 683, 196608: 768, 197376: 768}.get(len(raw))
-    if blocks is None or first + n > blocks:
-        return None, None, rc == cbm.STALLED
-    data = raw[first * 256:(first + n) * 256]
-    if len(raw) > blocks * 256:
-        codes = list(raw[blocks * 256 + first:blocks * 256 + first + n])
-    else:
-        codes = [1] * n     # no error table: d64copy leaves it out when nothing failed
-    return codes, data, rc == cbm.STALLED
-
-
-def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=None):
-    """Read every track once, one track at a time, without retries (read_track_raw).
-    on_track(track, codes, stalled) is called from this thread after each track. Returns
-    {"tracks": {t: codes or None}, "stalls": [t], "lost": None or the track after which
-    the drive stopped answering, "cancelled": bool, "image": a .d64 with an error table
-    holding whatever was read (40 tracks when tracks 36–40 hold a format, else 35)}.
-    After a hang it resets; if detect then finds no drive, it stops (only a power cycle
-    helps). Tracks 36–40 are read too (about 30 s more): describe_health tells a 35-track
-    disk from a 40-track one or a decayed 40-track format by them. Reading beyond 35
-    leaves the head there, and a 35-track disk then answers 74 (CLAUDE.md), so it ends
-    with recover_head().
-
-    When no sector reads on track 1, track 18 is read next; nothing there either sets
-    "empty" and stops: no disk, or an unformatted one (a 1541 can't tell them apart). Each
-    such track costs the DOS's read retries, about 8 s of head movement (Antti, 2026-12-02:
-    a check of an empty drive). A damaged disk loses single sectors there (2026-12-02's
-    scratched flippy), not both whole tracks."""
-    res = {"tracks": {}, "stalls": [], "lost": None, "cancelled": False, "empty": False, "moved": None}
-    ref_id = None
-    none_read = lambda codes: not codes or not any(c == 1 for c in codes)
-    total = sum(d64.SECTORS_PER_TRACK[:40])
-    data, errs = bytearray(total * 256), bytearray(total)
-    common.log_event(f"--- disk health check on drive {cbm.DRIVE}, tracks 1–{tracks}")
-    order = list(range(1, tracks + 1))
-    with tempfile.TemporaryDirectory() as tmp:
-        while order:
-            t = order.pop(0)
-            if t in res["tracks"]:          # track 18, read early as the probe
-                continue
-            if cancel_event is not None and cancel_event.is_set():
-                res["cancelled"] = True
-                break
-            codes, tdata, stalled = read_track_raw(t, tmp, proc_store, home=t > 36, cancel_event=cancel_event)
-            if cancel_event is not None and cancel_event.is_set():
-                res["cancelled"] = True
-                break
-            res["tracks"][t] = codes
-            if codes is not None:
-                first, n = d64._blk(t, 0), d64.SECTORS_PER_TRACK[t - 1]
-                data[first * 256:(first + n) * 256] = tdata
-                errs[first:first + n] = bytes(codes)
-            if stalled:
-                res["stalls"].append(t)
-            # The disk taken out or swapped (2026-12-08). The change flag can't tell: d64copy's
-            # drive code sets it on every run. But d64copy reads track 18 through the DOS after
-            # the reset, which leaves the disk ID in $12/$13 (00 00 when that read failed).
-            # Tracks 1–35 only: beyond them a leftover 40-track format can carry another ID.
-            ident = cbm._drive_mem_read(cbm.DISK_ID, 2, tmp, proc_store, cancel_event) if t <= 35 else None
-            if ident and ident != b"\0\0":
-                if ref_id is None and not none_read(codes):
-                    ref_id = ident
-                elif ref_id is not None and ident != ref_id:
-                    res["moved"] = (t, "another disk")
-            elif ident and ref_id is not None and none_read(codes):
-                res["moved"] = (t, "out")
-            if res["moved"]:
-                del res["tracks"][t]        # not this disk's result: no verdict, no track line
-                common.log_event(f"--- health check: {'another disk' if res['moved'][1] != 'out' else 'no disk'}"
-                          f" at track {t}, stopped")
-                break
-            if on_track:
-                on_track(t, codes, stalled)
-            if t == 1 and none_read(codes) and 18 in order:
-                order.remove(18)
-                order.insert(0, 18)
-            elif t == 18 and list(res["tracks"]) == [1, 18] and none_read(res["tracks"][1]) \
-                    and none_read(codes):
-                res["empty"] = True
-                common.log_event(f"--- health check: nothing reads on tracks 1 and 18, stopped")
-                break
-            if stalled:
-                cbm.reset_and_settle()
-                det = cbm._run_bounded(["cbmctrl", "detect"], 10)
-                if not det or det[0] != 0 or cbm.DRIVE not in dict(cbm.parse_detect(det[1])):
-                    res["lost"] = t
-                    common.log_event(f"--- health check: drive {cbm.DRIVE} gone after track {t}")
-                    break
-    if not res["cancelled"] and not res["lost"]:
-        cbm.reset_and_settle()
-        if max(res["tracks"], default=0) > 35 and not res["moved"]:
-            cbm.recover_head()
-    bam = data[d64._blk(18, 0) * 256:d64._blk(18, 0) * 256 + 256]
-    res["ext_bam"] = any(bam[0xC0:0xD4]) or any(bam[0xAC:0xC0])     # SpeedDOS or DolphinDOS style
-    blocks = total if extra_tracks(res) in ("full", "partial") else sum(d64.SECTORS_PER_TRACK[:35])
-    res["image"] = bytes(data[:blocks * 256]) + bytes(errs[:blocks])
-    return res
-
-
-# --- Salvage (Read → Salvage image…): our drive code reads data blocks raw ---
-
-# drive/salv.s assembled (cl65 -t none --start-addr 0x500): finds a sector's header by its
-# sector and track bits only (checksum and ID ignored), then reads the data block's 326 GCR
-# bytes undecoded to $0600 and $01BA. Change salv.s and these bytes together.
-SALV_CODE = bytes.fromhex(
-    "a9ff8df30520630550feb8ad011c99b001c8c005d0f2adb001c952d01aadb201"
-    "290fcdf005d010adb301cdf105d008adb401cdf205f00acef305d0c9a9024c69"
-    "f920630550feb8ad011c990006c8d0f4a0ba50feb8ad011c990001c8d0f4a901"
-    "4c69f9a200a0002c001c100bcad0f888d0f5a9034c69f9ad011cb8a00060")
-_SALV_WANT, _SALV_RAW, _SALV_HDR = 0x05F0, 0x0600, 0x01B0
-
-# GCR: each nibble is written as 5 bits (c64-inside-commodore-dos Ch. 7, p.112 on).
-_GCR = [0x0A, 0x0B, 0x12, 0x13, 0x0E, 0x0F, 0x16, 0x17, 0x09, 0x19, 0x1A, 0x1B, 0x0D, 0x1D, 0x1E, 0x15]
-_GCR_DEC = {c: n for n, c in enumerate(_GCR)}
-
-# Results kept with bytes: OK, and a data checksum error (kept as decoded, marked).
-_SALVAGE_KEEP = (0x01, 0x05)
-# Up to this many reads of a sector that doesn't read cleanly; fewer when the last three
-# failed reads are identical (same result, same bytes): a fixed defect, which more reads won't
-# change (Antti, 2026-12-02: "only stop after 3 byte-identical failed reads; I'm optimistic,
-# but I trust facts").
-SALVAGE_TRIES = 9
-SALVAGE_SAME = 3
-
-
-def gcr_encode(data):
-    """Bytes → GCR bytes (4 bytes become 5)."""
-    bits = "".join(format(_GCR[x >> 4], "05b") + format(_GCR[x & 15], "05b") for x in data)
-    bits += "0" * (-len(bits) % 8)
-    return bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
-
-
-def gcr_decode(raw, count):
-    """GCR bytes → (`count` bytes, index of the first byte with an invalid 5-bit code or
-    None). An invalid code decodes as 0."""
-    bits = "".join(format(x, "08b") for x in raw)
-    out, first_bad = bytearray(), None
-    for i in range(count):
-        hi = _GCR_DEC.get(int(bits[i * 10:i * 10 + 5] or "0", 2))
-        lo = _GCR_DEC.get(int(bits[i * 10 + 5:i * 10 + 10] or "0", 2))
-        if (hi is None or lo is None) and first_bad is None:
-            first_bad = i
-        out.append(((hi or 0) << 4) | (lo or 0))
-    return bytes(out), first_bad
-
-
-def salvage_want(track, sector):
-    """The three bytes salv.s compares a header's GCR bytes 2–4 with: the bits that hold the
-    sector and track numbers (header: $08, checksum, sector, track; the checksum's bits are
-    masked off)."""
-    g = gcr_encode(bytes([0x08, 0x00, sector, track]))
-    return bytes([g[2] & 0x0F, g[3], g[4]])
-
-
-def decode_data_block(raw):
-    """326 raw GCR bytes of a data block → (code, 256 data bytes, stored checksum, first bad
-    byte index or None). code: $01 OK, $05 damaged (checksum wrong, or an invalid GCR code:
-    a garbled block can match its 1-byte checksum by chance, as 35/0 did on 2026-12-02 on its
-    fifth try), $04 not a data block ($07)."""
-    dec, bad = gcr_decode(raw, 258)
-    block_id, data, chk = dec[0], dec[1:257], dec[257]
-    if block_id != 0x07:
-        return 0x04, data, chk, bad
-    x = 0
-    for b in data:
-        x ^= b
-    ok = x == chk and bad is None
-    return (0x01 if ok else 0x05), data, chk, (None if bad is None else max(bad - 1, 0))
-
-
-def _vote(blocks):
-    """Per byte, the value most captures agree on (first capture wins a tie)."""
-    out = bytearray()
-    for i in range(256):
-        vals = [b[i] for b in blocks]
-        out.append(max(vals, key=lambda v: (vals.count(v), -vals.index(v))))
-    return bytes(out)
-
-
-def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range(1, 41)):
-    """Last-resort read (Read → Salvage image…, 2026-12-02): every sector's data block read
-    raw by our drive code (drive/salv.s, SALV_CODE) and decoded here. The drive finds a
-    header by its sector and track only, so a header with a bad checksum or another disk ID
-    doesn't hide its data block, and nothing goes through the DOS, so a dead track 18
-    doesn't stop it either (d64copy reads track 18 before every track read). A sector that
-    doesn't read is tried again, up to SALVAGE_TRIES times, or until the same failure came
-    SALVAGE_SAME times in a row; of several checksum-failed captures the bytes most of them
-    agree on are kept, marked as checksum errors.
-
-    No sync in salv.s's 0.7 s wait means none on the whole track: its remaining sectors are
-    marked so without a try. `tracks`: for tests on hardware (the app reads all 40).
-
-    on_track(track, codes) after each track. Returns {"tracks": {t: [codes]}, "cancelled",
-    "lost": track or None, "error": text or None, "raw": {(t, s): [raw GCR captures of
-    sectors that didn't read cleanly]}, "image": .d64 with an error table, 40 tracks when
-    anything read on 36–40}. Reads only; ends with the head on track 18 and an `I`."""
-    res = {"tracks": {}, "cancelled": False, "lost": None, "error": None, "raw": {}, "moved": None}
-    total = sum(d64.SECTORS_PER_TRACK[:40])
-    data, errs = bytearray(total * 256), bytearray(total)
-    cancelled = lambda: cancel_event is not None and cancel_event.is_set()
-    common.log_event(f"--- salvage read on drive {cbm.DRIVE}, tracks 1–40, drive code (salv.s)")
-    cbm.reset_and_settle()
-    det = cbm._run_bounded(["cbmctrl", "detect"], 10)
-    model = dict(cbm.parse_detect(det[1])).get(cbm.DRIVE, "") if det and det[0] == 0 else ""
-    if not re.search(r'\b15(40|41|70|71)\b', model):
-        res["error"] = (f"drive {cbm.DRIVE} does not answer" if not model else
-                        f"salvage is only implemented for 1541/1570/1571 drives, not {model}")
-    elif model.startswith(("1570", "1571")):
-        cbm._run_bounded(["cbmctrl", "command", cbm.DRIVE, "U0>M0"], 10)     # 1541 mode: our code
-        cbm.drive_status()                                                # exits through $F969
-    with tempfile.TemporaryDirectory() as tmp:
-        if not res["error"]:
-            res["error"] = cbm.drive_rom_problem(tmp, proc_store, cancel_event)
-        if not res["error"] and (
-                not cbm._drive_mem_write(cbm._BUF2, SALV_CODE, tmp, proc_store, cancel_event)
-                or cbm._drive_mem_read(cbm._BUF2, len(SALV_CODE), tmp, proc_store, cancel_event) != SALV_CODE):
-            res["error"] = "could not load the salvage routine into the drive"
-        # A bump first: the controller then knows where the head is, whatever is on the disk.
-        if not res["error"] and cbm._drive_mem_write(cbm._HDR2, bytes([1, 0]), tmp, proc_store, cancel_event):
-            cbm._drive_job(0xC0, tmp, proc_store, cancel_event)
-        # The disk-change flag (WPSW, $1C; CLAUDE.md "Disk change detection"): the reset above
-        # set it, and nothing here goes through the DOS, so it would stay set. Cleared now, a
-        # set flag after a track means the disk was taken out or moved since (2026-12-08).
-        # Safe: the closing recover_head() sends `I`, so the DOS learns the disk ID again.
-        # 1541/1570 only, where we've measured it.
-        watch = not res["error"] and re.search(r'\b15(40|41|70)\b', model) and \
-            cbm._drive_mem_write(cbm.WPSW, b"\x00", tmp, proc_store, cancel_event)
-        for t in ([] if res["error"] else tracks):
-            if cancelled():
-                res["cancelled"] = True
-                break
-            n, first = d64.SECTORS_PER_TRACK[t - 1], d64._blk(t, 0)
-            codes, jobs, silent = [0] * n, [], False
-            for sec in range(n):
-                caps, got, fails = [], None, []
-                for attempt in range(SALVAGE_TRIES):
-                    if cancelled():
-                        break
-                    t0 = time.monotonic()
-                    ok = (cbm._drive_mem_write(_SALV_WANT, salvage_want(t, sec), tmp, proc_store, cancel_event)
-                          and cbm._drive_mem_write(cbm._HDR2, bytes([t, sec]), tmp, proc_store, cancel_event))
-                    r = cbm._drive_job(0xE0, tmp, proc_store, cancel_event) if ok else None
-                    if r is None:
-                        silent = not cancelled()
-                        break
-                    code = r
-                    if r == 0x01:
-                        raw = (cbm._drive_mem_read(_SALV_RAW, 256, tmp, proc_store, cancel_event) or b"") + \
-                              (cbm._drive_mem_read(0x01BA, 70, tmp, proc_store, cancel_event) or b"")
-                        if len(raw) != 326:
-                            silent = not cancelled()
-                            break
-                        code, block, chk, bad = decode_data_block(raw)
-                        if code != 0x01:
-                            caps.append((code, block, raw))
-                        else:
-                            got = block
-                    jobs.append(f"{sec}:{code:02X} {time.monotonic() - t0:.2f}s")
-                    if got is not None or code == 0x03:     # read, or no sync on the track at all
-                        break
-                    fails.append((code, caps[-1][1] if caps and code == caps[-1][0] and r == 0x01 else None))
-                    if len(fails) >= SALVAGE_SAME and len(set(fails[-SALVAGE_SAME:])) == 1:
-                        break                               # the same failure three times
-                if silent:
-                    break
-                if code == 0x03 and got is None and not caps:
-                    codes[sec:] = [0x03] * (n - sec)        # nothing on this track: skip the rest
-                    jobs.append(f"{sec + 1}–{n - 1}: skipped (no sync on the track)")
-                    break
-                if got is not None:
-                    codes[sec] = 0x01
-                    data[(first + sec) * 256:(first + sec + 1) * 256] = got
-                elif any(c == 0x05 for c, _, _ in caps):
-                    sums = [b for c, b, _ in caps if c == 0x05]
-                    codes[sec] = 0x05
-                    data[(first + sec) * 256:(first + sec + 1) * 256] = _vote(sums) if len(sums) > 2 else sums[-1]
-                else:
-                    codes[sec] = caps[-1][0] if caps else code
-                if caps:
-                    res["raw"][(t, sec)] = [raw.hex() for _, _, raw in caps]
-            if cancelled():
-                res["cancelled"] = True
-                break
-            res["tracks"][t] = codes
-            errs[first:first + n] = bytes(codes)
-            # One line per track for analysis (Antti, 2026-12-02): each attempt's result and
-            # how long the job took (not counting the buffer download).
-            common.log_event(f"--- salvage track {t}: " + ", ".join(jobs))
-            if on_track:
-                on_track(t, codes)
-            if watch and (cbm._drive_mem_read(cbm.WPSW, 1, tmp, proc_store, cancel_event) or b"\0")[0]:
-                res["moved"] = t
-                common.log_event(f"--- salvage: the disk was taken out or moved during track {t}, stopped")
-                break
-            if silent:
-                det = cbm._run_bounded(["cbmctrl", "detect"], 10)
-                if not det or det[0] != 0 or cbm.DRIVE not in dict(cbm.parse_detect(det[1])):
-                    res["lost"] = t
-                    common.log_event(f"--- salvage: drive {cbm.DRIVE} gone at track {t}")
-                    break
-    if not res["cancelled"] and not res["lost"] and not res["error"] and not res["moved"]:
-        cbm.recover_head()                      # bump, track 18, `I`: the DOS starts afresh
-    got40 = any(c in _SALVAGE_KEEP for t in range(36, 41) for c in res["tracks"].get(t, []))
-    blocks = total if got40 else sum(d64.SECTORS_PER_TRACK[:35])
-    res["image"] = bytes(data[:blocks * 256]) + bytes(errs[:blocks])
-    return res
-
-
-def describe_salvage(res):
-    """(summary, [per-track lines]) for salvage_disk's result."""
-    if res.get("error"):
-        return f"Not started: {res['error']}.", []
-    last = 40 if len(res["image"]) > 175531 else 35
-    ok = sum(1 for t in range(1, last + 1) for c in res["tracks"].get(t, []) if c == 0x01)
-    sums = sum(1 for t in range(1, last + 1) for c in res["tracks"].get(t, []) if c == 0x05)
-    want = sum(d64.SECTORS_PER_TRACK[:last])
-    lines = []
-    for t in range(1, last + 1):
-        if t not in res["tracks"]:
-            continue
-        codes = res["tracks"][t]
-        if all(c == 0x01 for c in codes):
-            continue
-        if t == res.get("moved"):
-            n = sum(1 for c in codes if c not in _SALVAGE_KEEP)
-            lines.append(f"Track {t:2}: the disk was taken out or moved during this track; "
-                         f"{n} sector{'s' if n != 1 else ''} not read")
-            continue
-        if not any(c in _SALVAGE_KEEP for c in codes):
-            lines.append(f"Track {t:2}: nothing read ({_sector_problem(codes[0])})")
-            continue
-        kinds = {}
-        for sec, c in enumerate(codes):
-            if c != 0x01:
-                kinds.setdefault("kept, checksum wrong" if c == 0x05 else _sector_problem(c), []).append(str(sec))
-        lines.append(f"Track {t:2}: " + "; ".join(f"sector{'s' if len(v) > 1 else ''} {', '.join(v)}: {k}"
-                                                 for k, v in kinds.items()))
-    if res["cancelled"]:
-        head = f"Cancelled after {len(res['tracks'])} tracks."
-    elif res["lost"]:
-        head = f"Drive {cbm.DRIVE} stopped answering at track {res['lost']}: switch it off and on again."
-    elif res.get("moved"):
-        head = (f"Stopped at track {res['moved']}: the disk was taken out or moved. What was read "
-                f"before that is kept.")
-    else:
-        head = ""
-    summary = (head + " " if head else "") + f"Read {ok} of {want} sectors" + (
-        f", and kept {sums} more whose checksum was wrong (some of their bytes may be wrong)" if sums else "") + "."
-    if not ok and not sums:
-        summary += " Nothing on the disk could be read."
-    return summary, lines
-
-
-def extra_tracks(res):
-    """What tracks 36–40 hold, from check_disk_health's result: None (not read), "none"
-    (no sector read: a 35-track disk), "full" (every sector OK: a 40-track disk) or
-    "partial" (some read, some not: a 40-track format, decayed or damaged; a 35-track
-    format leaves an old one in place, and Erase removes it)."""
-    got = [res["tracks"][t] for t in range(36, 41) if t in res["tracks"]]
-    if not got:
-        return None
-    codes = [c for track in got if track for c in track]
-    if not any(c == 1 for c in codes):
-        return "none"
-    return "full" if len(got) == 5 and all(got) and all(c == 1 for c in codes) else "partial"
-
-
-def _sector_problem(code):
-    return "not read" if code == 0 else cbm._job_error(code)
-
-
-def describe_health(res):
-    """(verdict, details): a one-line verdict and per-track lines for check_disk_health's
-    result. A sector counts as bad when its code isn't 1, a track when no image came back.
-    Tracks 36–40 count only when they hold a format the disk uses (extra_tracks, and the
-    BAM's 40-track extension); a leftover older 40-track format is only mentioned."""
-    extra = extra_tracks(res)
-    # Tracks 36–40 readable, but the BAM has no 40-track extension: a 35-track format over an
-    # older 40-track one, which a 35-track format leaves in place (2026-12-01).
-    leftover = extra in ("full", "partial") and not res.get("ext_bam", True)
-    last = 40 if extra in ("full", "partial") and not leftover else 35
-    bad, lines, unread = 0, [], []
-    for t in range(1, last + 1):
-        if t not in res["tracks"]:
-            continue
-        codes = res["tracks"][t]
-        hang = " (the read hung after this)" if t in res["stalls"] else ""
-        if codes is None:
-            unread.append(t)
-            lines.append(f"Track {t:2}: no answer{hang}")
-            continue
-        wrong = [(s, c) for s, c in enumerate(codes) if c != 1]
-        bad += len(wrong)
-        if wrong:
-            kinds = {}
-            for s, c in wrong:
-                kinds.setdefault(_sector_problem(c), []).append(str(s))
-            lines.append(f"Track {t:2}: " + "; ".join(
-                f"sector{'s' if len(v) > 1 else ''} {', '.join(v)}: {k}" for k, v in kinds.items()) + hang)
-        elif hang:
-            lines.append(f"Track {t:2}: all OK{hang}")
-    done = len(res["tracks"])
-    shape = " (a 35-track disk)" if extra == "none" or leftover else \
-        " (a 40-track disk)" if extra == "full" else ""
-    note = (" Tracks 36–40 still hold " + ("an older" if extra == "full" else "part of an older") +
-            " 40-track format that this disk's BAM doesn't use: harmless for the standard DOS; "
-            "Erase removes it.") if leftover else ""
-    if res.get("empty"):
-        return (f"Nothing reads on tracks 1 and 18: no disk in drive {cbm.DRIVE}, or the disk isn't "
-                "formatted. Stopped there, to spare the drive. To check an unformatted disk, tick "
-                "\"Erase and format first\"."), []
-    if res["cancelled"]:
-        verdict = f"Cancelled after {done} tracks: {bad} bad sectors so far."
-    elif res.get("moved"):
-        t, how = res["moved"]
-        verdict = (f"Stopped at track {t}: " + ("the disk was taken out (nothing read, and the drive "
-                   "couldn't read the directory track either)" if how == "out" else
-                   "another disk is in the drive") + f". Not a verdict on the disk; check it again. "
-                   f"{bad} bad sectors on the {done} tracks read.")
-    elif res["lost"]:
-        verdict = (f"Drive {cbm.DRIVE} stopped answering after track {res['lost']}: switch it off and "
-                   f"on again. {bad} bad sectors on the {done} tracks read.")
-    elif not bad and not unread:
-        verdict = (f"Healthy: all {sum(d64.SECTORS_PER_TRACK[:last])} sectors read on the first try{shape}"
-                   + (f"; the read hung {len(res['stalls'])} time(s) and recovered." if res["stalls"] else ".")
-                   + note)
-    else:
-        main = [t for t, c in res["tracks"].items() if t <= 35 and (c is None or any(x != 1 for x in c))]
-        if extra == "partial" and not main:
-            n_ok = sum(1 for t in range(36, 41) for c in (res["tracks"].get(t) or []) if c == 1)
-            verdict = (f"Tracks 1–35 healthy: all 683 sectors read on the first try. Tracks 36–40 hold a "
-                       f"partly unreadable 40-track format ({n_ok} of 85 sectors read): fine for the "
-                       f"standard DOS, which never uses them; Erase removes it, and a 40-track format "
-                       f"renews it.")
-        else:
-            bad_tracks = sorted({t for t, c in res["tracks"].items() if t <= last and
-                                 (c is None or any(x != 1 for x in c))})
-            verdict = (f"{bad} bad sector{'s' if bad != 1 else ''}"
-                       + (f" and {len(unread)} unreadable track{'s' if len(unread) != 1 else ''}" if unread else "")
-                       + f" on {len(bad_tracks)} track{'s' if len(bad_tracks) != 1 else ''}"
-                       + f" ({_track_ranges(bad_tracks)}). Don't trust this disk with data." + note)
-    return verdict, lines
-
-
-def _track_ranges(ts):
-    out, i = [], 0
-    while i < len(ts):
-        j = i
-        while j + 1 < len(ts) and ts[j + 1] == ts[j] + 1:
-            j += 1
-        out.append(f"{ts[i]}–{ts[j]}" if j > i else str(ts[i]))
-        i = j + 1
-    return ", ".join(out)
+from dm import health
+from dm import salvage
 
 
 # --- Directory editing (job queue, buffer 2) ---
 
 DIR_BACKUP_DIR = os.path.expanduser("~/Library/Application Support/Diskmasher/directory-backups")
-# Salvage's raw GCR captures of the sectors that didn't read cleanly, one JSON per run, for
-# later analysis and repair (OPEN.md "Salvage, next steps").
-SALVAGE_RAW_DIR = os.path.expanduser("~/Library/Application Support/Diskmasher/salvage-raw")
 
 
 def _petscii_key(raw):
@@ -3992,18 +3505,18 @@ class DiskMasher(tk.Tk):
             got = sum(1 for c in codes if c == 0x01)
             kept = sum(1 for c in codes if c == 0x05)
             text = (f"{got}/{len(codes)}" + (f", {kept} with a wrong checksum" if kept else "")
-                    if got or kept else f"nothing ({_sector_problem(codes[0])})")
+                    if got or kept else f"nothing ({health._sector_problem(codes[0])})")
             say(f"Track {t:2}: {text}\n")
             self.after(0, lambda: pbar.configure(value=t))
 
         def run():
             say("Reading every sector with drive-side code…\n")
-            res = salvage_disk(track_line, proc_store, cancel_event)
+            res = salvage.salvage_disk(track_line, proc_store, cancel_event)
             err, raw_path = None, None
             if res["raw"]:
                 try:
-                    os.makedirs(SALVAGE_RAW_DIR, exist_ok=True)
-                    raw_path = os.path.join(SALVAGE_RAW_DIR, time.strftime("%Y-%m-%d-%H%M%S-") +
+                    os.makedirs(salvage.SALVAGE_RAW_DIR, exist_ok=True)
+                    raw_path = os.path.join(salvage.SALVAGE_RAW_DIR, time.strftime("%Y-%m-%d-%H%M%S-") +
                                             os.path.splitext(os.path.basename(image_path))[0] + ".json")
                     with open(raw_path, "w") as f:
                         json.dump({"drive": cbm.DRIVE, "image": image_path,
@@ -4012,7 +3525,7 @@ class DiskMasher(tk.Tk):
                 except OSError as e:
                     raw_path = None
                     common.log_event(f"--- salvage: couldn't save the raw captures: {e}")
-            if any(c in _SALVAGE_KEEP for codes in res["tracks"].values() for c in codes):
+            if any(c in salvage._SALVAGE_KEEP for codes in res["tracks"].values() for c in codes):
                 try:
                     with open(image_path, "wb") as f:
                         f.write(res["image"])
@@ -4020,7 +3533,7 @@ class DiskMasher(tk.Tk):
                     err = str(e)
 
             def done():
-                summary, lines = describe_salvage(res)
+                summary, lines = salvage.describe_salvage(res)
                 _append(f"\n{summary}\n")
                 if lines:
                     _append("\n" + "\n".join(lines) + "\n")
@@ -4061,7 +3574,7 @@ class DiskMasher(tk.Tk):
             elif t > 35 and not any(c == 1 for c in codes):
                 text = "not formatted"
             else:
-                bad = [f"{s}: {_sector_problem(c)}" for s, c in enumerate(codes) if c != 1]
+                bad = [f"{s}: {health._sector_problem(c)}" for s, c in enumerate(codes) if c != 1]
                 text = "all OK" if not bad else "; ".join(bad)
             say(f"Track {t:2}: {text}" + ("  (hung; reset)" if stalled else "") + "\n")
             self.after(0, lambda: pbar.configure(value=t))
@@ -4082,7 +3595,7 @@ class DiskMasher(tk.Tk):
             if not prep and not cancel_event.is_set():
                 self.after(0, lambda: (pbar.stop(), pbar.configure(mode="determinate", maximum=40, value=0)))
                 say("Reading every track once, without retries…\n")
-                res = check_disk_health(40, track_line, proc_store, cancel_event)
+                res = health.check_disk_health(40, track_line, proc_store, cancel_event)
                 if image_path and res["tracks"] and not res["empty"] and not cancel_event.is_set():
                     try:
                         with open(image_path, "wb") as f:
@@ -4098,7 +3611,7 @@ class DiskMasher(tk.Tk):
                     if res is not None:
                         # Cancelled while reading: what was read so far still counts (a
                         # failing disk is often cancelled because it's slow).
-                        verdict, lines = describe_health(res)
+                        verdict, lines = health.describe_health(res)
                         _append(f"\n{verdict}\n" + ("\n" + "\n".join(lines) + "\n" if lines else ""))
                     else:
                         verdict = "Cancelled."
@@ -4116,7 +3629,7 @@ class DiskMasher(tk.Tk):
                     prog._finish()
                     self.cbm_pane.refresh()
                     return
-                verdict, lines = describe_health(res)
+                verdict, lines = health.describe_health(res)
                 _append(f"\n{verdict}\n")
                 if lines:
                     _append("\n" + "\n".join(lines) + "\n")
