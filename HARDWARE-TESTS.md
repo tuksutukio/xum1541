@@ -261,3 +261,7 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 
 Tick each with the date and version when seen; delete the line once it's in a dated entry above.
 
+- [ ] Make first on a write-protected disk: "Not done: drive 8 reports write protect (26, WRITE PROTECT ON).
+      The disk was not changed."; then Disk → Undo offers nothing for that disk
+- [ ] FB-ify… and Sort…: machine buttons C64, C128, C16/Plus4, VIC-20, All; C64 preselected
+- [ ] A long status (e.g. Format failed on an empty drive) shows only its first clause, nothing under the dot

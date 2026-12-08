@@ -90,7 +90,7 @@ class StallStatus(BusyApp):
         self.app._start_op("Rebuild", worker)
         self.pump(lambda: self.app._ops == 0)
         self.assertIn("Rebuild done.", self.app._sv.get())
-        self.assertIn("1 stall during this", self.app._sv.get())
+        self.assertIn("1 stall (see the log)", self.app._sv.get())
 
     def test_no_stall_no_note(self):
         self.app._start_op("Rebuild", lambda: self.app.after(0, lambda: self.app._set_status("Done.")))

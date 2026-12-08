@@ -188,7 +188,8 @@ to disk (`FB_PATHS` maps platform → files).
   `_read_sector`/`_write_sector`, after bump + seek 18 (the seek teaches the drive the disk ID; without it reads give
   29). Checks the directory against the pane listing, saves a JSON backup (`DIR_BACKUP_DIR`, with `op`, and for
   FB-ify `added`/`replaced`; FB-ify keeps one even when the order didn't change), writes only changed sectors,
-  reads them back. The writes run inside
+  reads them back (write protect on the first write: nothing written, the backup is marked `unused` and Undo
+  skips it). The writes run inside
   the task dialog's `enter_critical()`, which turns Cancel off without a race: never leave half a directory.
   Tested 2026-11-25 on drive 9 (1571): a file from the middle and one from the second directory sector moved to
   the top, the rest kept their order; after `cbmctrl reset`, `cbmread <unit> '*'` (what `LOAD"*"` asks for)

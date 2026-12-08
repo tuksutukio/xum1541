@@ -90,7 +90,16 @@ class FirstFile(FakeTools):
         self.assertFalse(ok)
         self.assertIn("26, WRITE PROTECT ON", msg)
         self.assertEqual(_bytes(self.image), self.original)
-        self.assertTrue(os.path.isfile(backup))
+        # Kept for the record, but Undo mustn't offer a change that never happened
+        # (hand test 2026-12-03).
+        self.assertIsNone(backup)
+        saved = self.backups()
+        self.assertEqual(len(saved), 1)
+        with open(saved[0]) as f:
+            self.assertIn("unused", json.load(f))
+        bam = _bytes(self.image)[0x16500:0x16600]              # 18/0
+        self.assertEqual(d.last_backup(d._petscii_key(bam[0x90:0xA0].rstrip(b"\xa0")),
+                                       d._petscii_key(bam[0xA2:0xA4])), (None, None))
 
     def test_cancel_before_writing(self):
         import threading

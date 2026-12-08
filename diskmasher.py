@@ -59,10 +59,10 @@ def _find_c1541():
             return script, {}
     return None, {}
 _C1541, _C1541_ENV = _find_c1541()
-FB_PATHS = {
-    "C16/Plus4": [("FB", os.path.join(_HERE, "fb", "fb16"))],
+FB_PATHS = {     # also the order of the machine buttons, left to right; All stays last (Antti)
     "C64":       [("FB", os.path.join(_HERE, "fb", "fb64"))],
     "C128":      [("FB", os.path.join(_HERE, "fb", "fb128"))],
+    "C16/Plus4": [("FB", os.path.join(_HERE, "fb", "fb16"))],
     "VIC-20": [
         ("FB",      os.path.join(_HERE, "fb", "fb")),
         ("FB20",    os.path.join(_HERE, "fb", "fb20")),
@@ -1721,6 +1721,20 @@ def _save_dir_backup(bam, sectors, what, meta=None):
     return backup
 
 
+def _mark_backup_unused(path):
+    """A backup whose rewrite never wrote anything: kept for the record, but last_backup
+    (Disk → Undo) skips it."""
+    try:
+        with open(path) as f:
+            b = json.load(f)
+        b["unused"] = "nothing was written (write protect)"
+        with open(path, "w") as f:
+            json.dump(b, f, indent=1)
+        log_event(f"--- directory backup not used: {path}")
+    except (OSError, ValueError):
+        pass
+
+
 def _listed_bodies(sectors):
     """The listed entries' 30-byte bodies (type byte not 0), in directory order."""
     return [bytes(data[32 * k + 2:32 * k + 32]) for _, _, data in sectors for k in range(8)
@@ -1797,8 +1811,13 @@ def rewrite_directory(listing, choose, what, on_step=None, proc_store=None, canc
         backup = _save_dir_backup(bam, sectors, what, meta)
 
         step("Writing the directory…")
-        for i in changed:                     # not cancellable: never leave half a directory
+        for n, i in enumerate(changed):       # not cancellable: never leave half a directory
             err = _write_sector(sectors[i][0], sectors[i][1], new[i], tmp)
+            if err and n == 0 and err.startswith("26,") and not (meta and meta.get("added")):
+                # Write protect on the first sector: nothing was written, so the backup
+                # must not offer an Undo of a change that never happened (2026-12-03).
+                _mark_backup_unused(backup)
+                return False, f"drive {DRIVE} reports write protect ({err})", None
             if err:
                 return False, (f"writing 18/{sectors[i][1]} failed: {err}. The original "
                                f"directory is saved in {backup}"), backup
@@ -1945,7 +1964,7 @@ def last_backup(name_key, id_key):
                 b = json.load(f)
         except (OSError, ValueError):
             continue
-        if b.get("op") == "rename":           # a renamed BAM, not a directory order
+        if b.get("op") == "rename" or b.get("unused"):   # a renamed BAM, or nothing written
             continue
         if (_petscii_key(bytes.fromhex(b.get("disk_name", ""))) != name_key or
                 _petscii_key(bytes.fromhex(b.get("disk_id", ""))) != id_key):
@@ -3521,6 +3540,7 @@ class DiskMasher(tk.Tk):
         # width=1: the label takes the room left of the dot and clips a long text, instead of
         # pushing it under the dot (Antti, 2026-12-03).
         lbl = ttk.Label(bar, textvariable=self._sv, anchor="w", width=1)
+        self._status_lbl = lbl
         lbl.pack(fill="x", side="left", expand=True)
         lbl.bind("<Button-1>", lambda e: self._toggle_raw_error())
         self._status_text, self._raw_showing = self._sv.get(), False
@@ -3712,9 +3732,8 @@ class DiskMasher(tk.Tk):
             # A stall during the operation is never hidden, even when the retry worked.
             stalls = STALL_COUNT - getattr(self, "_stalls_at_start", STALL_COUNT)
             if stalls:
-                self._set_status(self._sv.get().rstrip() + f"  ({stalls} stall"
-                                 f"{'s' if stalls > 1 else ''} during this: the drive stopped "
-                                 "responding and was reset; see the log)")
+                self._set_status(f"{stalls} stall{'s' if stalls > 1 else ''} (see the log) · "
+                                 + self._sv.get().rstrip())
             if self._refresh_pending:
                 self._refresh_pending = False
                 self.cbm_pane.refresh()
@@ -3754,7 +3773,14 @@ class DiskMasher(tk.Tk):
                 w.destroy()
 
     def _set_status(self, msg):
-        """Any new status replaces the raw error view at once."""
+        """Any new status replaces the raw error view at once. A text too wide for the status
+        bar is cut to its first clause (status_gist): the full text belongs in the dialog or
+        window that goes with it (Antti, 2026-12-03: long texts ran under the busy dot)."""
+        lbl = getattr(self, "_status_lbl", None)
+        if lbl is not None and msg:
+            room = lbl.winfo_width() if lbl.winfo_width() > 50 else 1050
+            if tkfont.nametofont("TkDefaultFont").measure(msg) > room - 8:
+                msg = status_gist(msg) + "."
         self._status_text, self._raw_showing = msg, False
         self._sv.set(msg)
 
@@ -5618,7 +5644,8 @@ class DiskMasher(tk.Tk):
                                          f"{o['error']}" + (f"\n\n{state}" if state else "") + saved)
                     self._set_status(f"{verb} not done.")
                 else:
-                    self._set_status(o["msg"] + (f" Image saved: {o['image']}" if o["image"] else ""))
+                    self._set_status(o["msg"] + (f" Image saved: {os.path.basename(o['image'])}"
+                                                 if o["image"] else ""))
                 if o["image"]:
                     self.fs_pane._load()
                 self.cbm_pane.refresh()
@@ -5765,7 +5792,7 @@ class DiskMasher(tk.Tk):
         _take_focus(dlg)
 
         fb_var   = tk.BooleanVar(value=False)
-        plat_var = tk.StringVar(value="C16/Plus4")
+        plat_var = tk.StringVar(value="C64")
 
         fb_frame = ttk.LabelFrame(dlg, text="FB file browser", padding=(8, 4))
         fb_frame.grid(row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(10, 4))
@@ -5945,7 +5972,8 @@ class DiskMasher(tk.Tk):
                         "Rebuild not done", f"{err}\n\n{state}{saved}")
                     self._set_status("Rebuild not done.")
                 else:
-                    self._set_status(o["msg"] + (f" Original image: {o['image']}" if o["image"] else ""))
+                    self._set_status(o["msg"] + (f" Original image: {os.path.basename(o['image'])}"
+                                                 if o["image"] else ""))
                 if o["image"]:
                     self.fs_pane._load()
                 if not cancel_event.is_set():
@@ -6137,7 +6165,7 @@ class DiskMasher(tk.Tk):
         dlg.grab_set()
         _take_focus(dlg)
 
-        plat_var = tk.StringVar(value="C16/Plus4")
+        plat_var = tk.StringVar(value="C64")
 
         plat_frame = ttk.LabelFrame(dlg, text="Platform", padding=(8, 4))
         plat_frame.grid(row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(10, 4))

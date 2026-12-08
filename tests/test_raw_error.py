@@ -62,5 +62,26 @@ class YellowDot(BusyApp):
         self.assertEqual(self.busy(), "green")
 
 
+
+class Fit(BusyApp):
+    """A status too wide for the bar is cut to its first clause (Antti, 2026-12-03)."""
+    def setUp(self):
+        super().setUp()
+        self.app._set_status = d.DiskMasher._set_status.__get__(self.app)
+        lbl = d.ttk.Label(self.root, textvariable=self.app._sv, width=1)
+        lbl.place(x=0, y=0, width=300)
+        self.root.update()
+        self.app._status_lbl = lbl
+
+    def test_short_text_kept(self):
+        self.app._set_status("Refreshed.")
+        self.assertEqual(self.app._sv.get(), "Refreshed.")
+
+    def test_long_text_cut_to_its_gist(self):
+        self.app._set_status("Format failed: the formatter reported success, but drive 8 shows no "
+                             "readable disk afterwards. Is there a write-enabled disk in the drive?")
+        self.assertEqual(self.app._sv.get(), "Format failed.")
+
+
 if __name__ == "__main__":
     unittest.main()

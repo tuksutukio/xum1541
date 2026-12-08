@@ -159,7 +159,10 @@ class OnTheDrive(FakeTools):
         self.assertFalse(ok)
         self.assertIn("26, WRITE PROTECT ON", msg)
         self.assertEqual(_bytes(self.image), self.original)
-        self.assertTrue(os.path.isfile(backup))
+        self.assertIsNone(backup)           # nothing written: no Undo offered (2026-12-08)
+        bam = _bytes(self.image)[0x16500:0x16600]
+        self.assertEqual(d.last_backup(d._petscii_key(bam[0x90:0xA0].rstrip(b"\xa0")),
+                                       d._petscii_key(bam[0xA2:0xA4])), (None, None))
 
     def test_undo_undoes_a_sort(self):
         listing = self.disk([f("C", 1), f("B", 2), f("A", 3)])
