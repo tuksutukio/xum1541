@@ -162,3 +162,18 @@ def _save_prefs(cfg):
     os.makedirs(os.path.dirname(PREFS_FILE), exist_ok=True)
     with open(PREFS_FILE, "w") as f:
         cfg.write(f)
+
+
+def duration_text(seconds):
+    """A duration as minutes and seconds, "16 min 18 s" (Antti, 2026-12-03: no decimal
+    minutes; in Finland, and Europe generally, only seconds take fractions)."""
+    seconds = int(round(seconds))
+    m, s = divmod(seconds, 60)
+    return f"{m} min {s} s" if m else f"{s} s"
+
+
+def status_gist(text):
+    """The first clause of a message, for the status bar (Antti, 2026-12-03: long texts ran
+    under the busy dot; the full text stays in the dialog or progress window)."""
+    first = re.split(r"[,.;:]\s", text.strip(), maxsplit=1)[0].rstrip(".")
+    return first

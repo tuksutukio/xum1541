@@ -2,11 +2,11 @@
 """Move top-level code from diskmasher.py into the dm/ package, one section at a time
 (the package split, 2026-12-08). Temporary: delete once the split is done.
 
-    tools/split_package.py move <module> <first line> <last line>
+    tools/split_package.py move <module> <first>-<last> [<first>-<last>…]
     tools/split_package.py check
 
 `move` takes the top-level statements of diskmasher.py that lie wholly within the line
-range (with the comments between them) into dm/<module>.py, appending if it exists. Code
+ranges (with the comments between them; a range may not cut a statement) into dm/<module>.py, appending if it exists. Code
 left in diskmasher.py that uses a moved name then says `<module>.<name>`: cross-module
 references always go through the module, so a global rebound at run time (DRIVE,
 RESET_COUNT…) has one home, and a test that patches a name patches the code that uses it.
@@ -270,7 +270,8 @@ def write_module(module, doc, body):
 
 # --- commands ---
 
-def move(module, first, last):
+def move(module, ranges):
+    """ranges: [(first, last)], 1-based line numbers of diskmasher.py as it is now."""
     os.makedirs(PKG, exist_ok=True)
     init = os.path.join(PKG, "__init__.py")
     if not os.path.exists(init):
@@ -278,24 +279,25 @@ def move(module, first, last):
             f.write('"""Diskmasher\'s code; ./diskmasher.py starts it. One module per area."""\n')
     src = open(REST).read()
     tree = ast.parse(src)
-    stmts = [s for s in tree.body if s.lineno >= first and
-             (s.end_lineno <= last) and not (s.decorator_list[0].lineno < first
-                                              if getattr(s, "decorator_list", None) else False)]
-    if not stmts:
-        sys.exit("nothing to move in that range")
-    lo = min(getattr(s, "decorator_list", None) and s.decorator_list[0].lineno or s.lineno for s in stmts)
-    lo = min(lo, first)
-    hi = max(last, max(s.end_lineno for s in stmts))
-    inside = [s for s in tree.body if s.lineno >= lo and s.end_lineno <= hi]
-    if len(inside) != len(stmts):
-        sys.exit("the range cuts a statement")
+    stmts, spans = [], []
+    for first, last in sorted(ranges):
+        got = [s for s in tree.body if s.lineno >= first and s.end_lineno <= last]
+        if not got:
+            sys.exit(f"nothing to move in {first}–{last}")
+        if any(getattr(s, "decorator_list", None) and s.decorator_list[0].lineno < first for s in got):
+            sys.exit(f"{first}–{last} cuts a decorator")
+        cut = [s for s in tree.body if s not in got and s.lineno <= last and s.end_lineno >= first]
+        if cut:
+            sys.exit(f"{first}–{last} cuts the statement at line {cut[0].lineno}")
+        stmts += got
+        spans.append((first, max(last, max(s.end_lineno for s in got))))
     if any(isinstance(s, (ast.Import, ast.ImportFrom)) for s in stmts):
-        sys.exit("the range holds imports; leave them in diskmasher.py")
+        sys.exit("a range holds imports; leave them in diskmasher.py")
     names = defined_names(stmts)
     lines = src.split("\n")
-    block = "\n".join(lines[lo - 1:hi])
-    rest_lines = lines[:lo - 1] + lines[hi:]
-    rest = "\n".join(rest_lines)
+    block = "\n\n\n".join("\n".join(lines[lo - 1:hi]).strip("\n") for lo, hi in spans)
+    gone = {n for lo, hi in spans for n in range(lo, hi + 1)}
+    rest = "\n".join(l for n, l in enumerate(lines, 1) if n not in gone)
 
     # What the moved code needs from diskmasher.py must already be in dm/.
     rest_names = defined_names([s for s in tree.body if s not in stmts]) - \
@@ -359,8 +361,8 @@ def check():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["move"] and len(sys.argv) == 5:
-        move(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+    if sys.argv[1:2] == ["move"] and len(sys.argv) >= 4:
+        move(sys.argv[2], [tuple(int(x) for x in r.split("-")) for r in sys.argv[3:]])
     elif sys.argv[1:2] == ["check"]:
         sys.exit(1 if check() else 0)
     else:

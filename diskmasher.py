@@ -22,331 +22,9 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 from tkinter import font as tkfont
 from dm import common
+from dm import d64
 
 DRIVE = "8"   # the drive all operations use; changed only by DiskMasher._select_drive
-
-# --- Disk image analysis (pure functions on image bytes; no drive access) ---
-
-SECTORS_PER_TRACK = [21] * 17 + [19] * 7 + [18] * 6 + [17] * 10   # tracks 1–40 (1541 zones)
-FILE_TYPES = {0: "DEL", 1: "SEQ", 2: "PRG", 3: "USR", 4: "REL"}
-
-
-def _read_bytes(path):
-    with open(path, "rb") as f:
-        return f.read()
-
-
-def _blk(track, sector):
-    """Block index of track/sector in a d64 image."""
-    return sum(SECTORS_PER_TRACK[:track - 1]) + sector
-
-
-def _format_safe(raw):
-    """PETSCII bytes as text cbmforng can take: it uppercases its argument, so only
-    $20–$5A pass through unchanged (no comma). None if anything else is in there."""
-    if not raw or any(b < 0x20 or b > 0x5A or b == 0x2C for b in raw):
-        return None
-    return raw.decode("ascii")
-
-
-def format_header_problem(name, disk_id):
-    """Why `name`,`disk_id` can't go to cbmforng/cbmformat as typed, or None if fine.
-    The ID is any two characters (drive-1571-users-guide-1985 p.18), the name up to 16.
-    The tools uppercase their argument, so letters are fine in either case; other
-    characters must be plain ASCII $20–$5A. No comma (it separates name and ID) and no
-    quote (it would break the directory header)."""
-    for label, text in (("name", name), ("ID", disk_id)):
-        bad = sorted({c for c in text if not (" " <= c.upper() <= "Z") or c in ',"'})
-        if bad:
-            return f"The {label} can't contain " + " ".join(repr(c) for c in bad) + "."
-    if len(name) > 16:
-        return f"The name is {len(name)} characters; at most 16 fit."
-    if len(disk_id) != 2:
-        return f"The ID must be exactly two characters (now {len(disk_id)})."
-    return None
-
-
-def image_format_header(data):
-    """The name and ID to pre-format with before writing a .d64/.d71 image: the image's
-    own, from 18/0. The write replaces the name anyway, but the ID also goes into every
-    sector header at format time and the write can't change that, so formatting with the
-    image's ID keeps headers and BAM matching, as on the original disk. Falls back to
-    "DISK"/"01" for bytes cbmforng can't reproduce."""
-    off = _blk(18, 0) * 256
-    if len(data) < off + 256:
-        return "DISK", "01"
-    bam = data[off:off + 256]
-    return (_format_safe(bam[0x90:0xA0].rstrip(b"\xa0")) or "DISK",
-            _format_safe(bam[0xA2:0xA4]) or "01")
-
-
-def analyze_image(data):
-    """Inspect a single-sided .d64 (35 or 40 tracks, with or without error bytes).
-
-    Returns a dict: tracks, disk_name, double_sided, ext_bam, files (name, type, blocks,
-    max_track, problem), bad_sectors {track: count}, data_beyond_35 (tracks 36–40 hold
-    non-blank sectors that no file uses), problems (reasons Sort/FB-ify must not
-    rewrite this disk), cross_links (sectors claimed by more than one file, or by a file
-    and the directory: [{"sector": (t, s), "owners": [names; "(directory)"]}]) and
-    free_but_used (sectors in use that the BAM marks free, so the next file written can
-    take them and cross-link: [((t, s), owner)]), same_file (groups of names whose entries
-    start at the same sector: one file listed more than once, a common trick, not a
-    cross-link) and hidden (non-blank sectors no file uses that the BAM marks used, or on
-    track 18 outside the directory: where games and demos keep loader data, or leftovers
-    of a failed write; Rebuild would lose them: [(t, s)]). Raises ValueError for sizes it
-    doesn't handle (.d71, .d81)."""
-    sizes = {174848: (35, False), 175531: (35, True), 196608: (40, False), 197376: (40, True)}
-    if len(data) not in sizes:
-        raise ValueError(f"unsupported image size {len(data)}")
-    tracks, has_err = sizes[len(data)]
-    nblocks = sum(SECTORS_PER_TRACK[:tracks])
-    errors  = data[nblocks * 256:] if has_err else b""
-
-    def sector(t, s):
-        o = _blk(t, s) * 256
-        return data[o:o + 256]
-
-    def valid(t, s):
-        return 1 <= t <= tracks and 0 <= s < SECTORS_PER_TRACK[t - 1]
-
-    bam = sector(18, 0)
-    res = {
-        "tracks": tracks,
-        "disk_name": bam[0x90:0xA0].rstrip(b"\xa0").decode("latin-1"),
-        "double_sided": bam[3] == 0x80,   # drive-1571-users-guide-1985 p.116
-        "ext_bam": None, "files": [], "bad_sectors": {}, "data_beyond_35": [],
-        "problems": [], "cross_links": [], "free_but_used": [], "same_file": [], "hidden": [],
-    }
-    starts = {}                       # first sector -> names whose entries start there
-    owners = {}                       # (t, s) -> [who uses it], in directory order
-    # Extended-BAM hint only (layouts not in c64doc; seen: cbmforng -x writes $C0–$D3).
-    if any(bam[0xC0:0xD4]):
-        res["ext_bam"] = "SpeedDOS-style ($C0)"
-    elif any(bam[0xAC:0xC0]):
-        res["ext_bam"] = "DolphinDOS-style ($AC)"
-
-    if has_err:
-        for t in range(1, tracks + 1):
-            bad = sum(1 for s in range(SECTORS_PER_TRACK[t - 1])
-                      if errors[_blk(t, s)] not in (0, 1))
-            if bad:
-                res["bad_sectors"][t] = bad
-
-    def is_bad(t, s):
-        return has_err and errors[_blk(t, s)] not in (0, 1)
-
-    used = set()
-    # Directory chain from 18/1.
-    t, s, seen_dir = 18, 1, set()
-    dir_sectors = []
-    while t != 0:
-        if not valid(t, s) or (t, s) in seen_dir:
-            res["problems"].append("directory chain is broken")
-            break
-        seen_dir.add((t, s))
-        dir_sectors.append((t, s))
-        blk = sector(t, s)
-        t, s = blk[0], blk[1]
-    used |= seen_dir | {(18, 0)}
-    for ts in [(18, 0)] + dir_sectors:
-        owners.setdefault(ts, []).append("(directory)")
-
-    for dt, ds in dir_sectors:
-        blk = sector(dt, ds)
-        for i in range(8):
-            e = blk[32 * i: 32 * i + 32]
-            ftype = e[2]
-            if ftype == 0:
-                continue                      # empty or scratched slot
-            name  = e[5:21].rstrip(b"\xa0").decode("latin-1")
-            kind  = FILE_TYPES.get(ftype & 0x07, "?")
-            f = {"name": name, "type": kind, "blocks": e[30] | (e[31] << 8),
-                 "max_track": 0, "problem": None}
-            if not ftype & 0x80:
-                f["problem"] = "not closed properly (splat file)"
-            elif kind in ("REL", "DEL", "?") or e[0x18]:
-                f["problem"] = ("unsupported file type " +
-                                ("(GEOS)" if e[0x18] else f"({kind})"))
-            if kind == "DEL":
-                res["files"].append(f)        # separators: no chain worth following
-                continue
-            # Follow the data chain.
-            ct, cs, chain = e[3], e[4], []
-            # Another entry for the same chain with the same type and size: one file listed
-            # twice (a trick). A different type or size is damage, a cross-link (2026-11-26:
-            # NOTES, SEQ, and USERDATA, USR, both at 2/0 after a failed write).
-            twin = starts.get((ct, cs))
-            if twin and twin["kind"] == kind and twin["blocks"] == f["blocks"]:
-                twin["names"].append(name)
-                f["max_track"] = twin["file"]["max_track"]
-                res["files"].append(f)
-                continue
-            if not twin:
-                starts[(ct, cs)] = {"kind": kind, "blocks": f["blocks"], "names": [name], "file": f}
-            while ct != 0:
-                if not valid(ct, cs):
-                    f["problem"] = f["problem"] or f"chain points to track {ct} sector {cs}"
-                    break
-                if (ct, cs) in chain or len(chain) > nblocks:
-                    f["problem"] = f["problem"] or "chain loops"
-                    break
-                chain.append((ct, cs))
-                if is_bad(ct, cs):
-                    f["problem"] = f["problem"] or f"read error in track {ct} sector {cs}"
-                blk2 = sector(ct, cs)
-                ct, cs = blk2[0], blk2[1]
-            used |= set(chain)
-            for ts in chain:
-                owners.setdefault(ts, []).append(name)
-            f["max_track"] = max((c[0] for c in chain), default=0)
-            if f["max_track"] > 35:
-                f["problem"] = f["problem"] or f"uses track {f['max_track']} (beyond 35)"
-            res["files"].append(f)
-
-    def blank(t, s):
-        b = sector(t, s)
-        return not any(b) or (b[0] == 0x4B and not any(x != 1 for x in b[1:]))
-
-    for t in range(36, tracks + 1):
-        if any(not blank(t, s) and (t, s) not in used and not is_bad(t, s)
-               for s in range(SECTORS_PER_TRACK[t - 1])):
-            res["data_beyond_35"].append(t)
-
-    # Cross-links: seen 2026-11-26, NOTES and USERDATA sharing 2/0 after a failed write had
-    # left a block the BAM didn't count (opencbm-tools.md, Copy/Rename and 71).
-    for ts, who in sorted(owners.items()):
-        if len(who) > 1:
-            res["cross_links"].append({"sector": ts, "owners": who})
-    res["same_file"] = [g["names"] for g in starts.values() if len(g["names"]) > 1]
-
-    def bam_free(t, s):               # BAM entry of track t at 4*t: count, then a bitmap, 1 = free
-        if t > 35:
-            return False
-        e = bam[4 * t:4 * t + 4]
-        return bool(e[1 + s // 8] >> (s % 8) & 1)
-
-    for ts, who in sorted(owners.items()):
-        if bam_free(*ts):
-            res["free_but_used"].append((ts, who[0]))
-
-    for t in range(1, min(tracks, 35) + 1):
-        for s in range(SECTORS_PER_TRACK[t - 1]):
-            if (t, s) in owners or is_bad(t, s) or blank(t, s):
-                continue
-            if t == 18 or not bam_free(t, s):
-                res["hidden"].append((t, s))
-
-    if res["double_sided"]:
-        res["problems"].append("the disk is double-sided (1571); only one side was read")
-    for f in res["files"]:
-        if f["problem"]:
-            res["problems"].append(f'"{f["name"]}": {f["problem"]}')
-    return res
-
-
-def describe_image(info):
-    """Human-readable lines for an analyze_image() result: a summary line, one short
-    "• " line per finding, then (after an empty line) one paragraph on what the disk
-    findings mean. The long per-finding wording (describe_cross_links, describe_hidden)
-    is for Rebuild's questions (Antti, 2026-12-01: the report needs to read as a list)."""
-    n = len(info["files"])
-    lines = [f'{info["tracks"]}-track image, {n} file{"s" if n != 1 else ""}.']
-    items = []
-    if info["ext_bam"]:
-        items.append(f'Extended BAM: {info["ext_bam"]}.')
-    if info["bad_sectors"]:
-        items.append("Read errors: " + ", ".join(
-            f"track {t}: {k} sector{'s' if k > 1 else ''}" for t, k in info["bad_sectors"].items()) + ".")
-    if info["data_beyond_35"]:
-        items.append("Data outside any file on track(s) " + ", ".join(map(str, info["data_beyond_35"])) +
-                     " (loader data or leftovers; kept in the image).")
-    items += info["problems"]
-    for names in info.get("same_file", []):
-        items.append("Listed twice: " + " and ".join(f'"{x}"' for x in names) + " are one file.")
-    pairs = {}
-    for c in info.get("cross_links", []):
-        who = tuple(dict.fromkeys(c["owners"]))
-        if len(who) > 1:
-            pairs.setdefault(who, []).append(c["sector"])
-    for who, secs in pairs.items():
-        names = [w if w.startswith("(") else f'"{w}"' for w in who]
-        items.append(f"Cross-linked: {', '.join(names[:-1])} and {names[-1]} share {len(secs)} "
-                     f"sector{'s' if len(secs) != 1 else ''} ({_sectors_text(secs)}).")
-    fbu = info.get("free_but_used", [])
-    if fbu:
-        items.append("In use but marked free in the BAM: " + ", ".join(
-            f"{t}/{s_}" + ("" if o.startswith("(") else f' ("{o}")') for (t, s_), o in fbu[:6]) +
-            ("…" if len(fbu) > 6 else "") + ".")
-    hid = info.get("hidden", [])
-    if hid:
-        items.append(f"Data outside the files: {len(hid)} sector{'s' if len(hid) != 1 else ''} "
-                     f"({_sectors_text(hid)}).")
-    lines += [f"• {x}" for x in items]
-    notes = []
-    if info.get("same_file"):
-        notes.append("A file listed twice is a common trick, not damage.")
-    if pairs:
-        notes.append("Cross-linked files affect each other: changing one changes the other, and "
-                     "scratching one frees sectors the other still uses.")
-    if fbu:
-        notes.append("A sector in use but marked free can be taken by the next file written, which "
-                     "makes a new cross-link.")
-    if hid:
-        notes.append("Data outside the files can be a game's or demo's loader data, or left over "
-                     "from a failed write.")
-    if pairs or fbu or hid or info.get("same_file"):
-        notes.append("Rebuild separates cross-linked files, writes a fresh BAM and keeps a file listed "
-                     "twice as one" + (", but it loses data outside the files: copy such a disk with "
-                                       "Read to image and Write image." if hid else "."))
-    if notes:
-        lines += ["", " ".join(notes)]
-    return lines
-
-
-def _sectors_text(secs, most=6):
-    return ", ".join(f"{t}/{s}" for t, s in secs[:most]) + ("…" if len(secs) > most else "")
-
-
-def describe_hidden(info):
-    """Lines about data Rebuild would lose: sectors no file uses that hold data."""
-    hid = info.get("hidden", [])
-    if not hid:
-        return []
-    return [f"Data outside the files: {len(hid)} sector{'s hold' if len(hid) != 1 else ' holds'} data that no "
-            f"file in the directory uses ({_sectors_text(hid)}). Games and demos often keep their "
-            f"loader's data like this; it can also be left over from a failed write. Read to image "
-            f"and Write image copy it; Rebuild would lose it."]
-
-
-def describe_cross_links(info):
-    """Lines about cross-linked files, files listed twice, and sectors in use that the BAM
-    marks free."""
-    lines, pairs = [], {}
-    for names in info.get("same_file", []):
-        lines.append("Listed more than once: " + " and ".join(f'"{n}"' for n in names) +
-                     " are one file (their entries start at the same sector), a common trick, "
-                     "not damage. Rebuild keeps them as one file.")
-    for c in info.get("cross_links", []):
-        who = tuple(dict.fromkeys(c["owners"]))      # a file twice on one sector: a loop, reported elsewhere
-        if len(who) > 1:
-            pairs.setdefault(who, []).append(c["sector"])
-    for who, secs in pairs.items():
-        names = [w if w.startswith("(") else f'"{w}"' for w in who]
-        joined = ", ".join(names[:-1]) + " and " + names[-1]
-        where = ", ".join(f"{t}/{s}" for t, s in secs[:6]) + ("…" if len(secs) > 6 else "")
-        lines.append(f"Cross-linked: {joined} share {len(secs)} sector{'s' if len(secs) != 1 else ''} "
-                     f"({where}). Changing one changes the other, and scratching one frees "
-                     f"sectors the other still uses. Rebuild gives each its own copy.")
-    fbu = info.get("free_but_used", [])
-    if fbu:
-        where = ", ".join(f"{t}/{s}" for (t, s), _ in fbu[:6]) + ("…" if len(fbu) > 6 else "")
-        who = ", ".join(dict.fromkeys(f'"{o}"' if not o.startswith("(") else o for _, o in fbu))
-        lines.append(f"In use but marked free in the BAM: {len(fbu)} sector{'s' if len(fbu) != 1 else ''} "
-                     f"({where}, used by {who}). The next file written can take "
-                     f"{'them' if len(fbu) != 1 else 'it'} and cross-link. Rebuild writes a fresh BAM; "
-                     f"the drive's Validate (V) fixes the BAM too.")
-    return lines
-
 
 def reset_and_settle():
     """`cbmctrl reset` + 2 s for the drive to re-initialise. Run before every d64copy:
@@ -472,7 +150,7 @@ def blocks_copied(text, tracks):
     m = None
     for m in re.finditer(r'(\d+) blocks copied', text or ""):
         pass
-    return (int(m.group(1)) if m else None), sum(SECTORS_PER_TRACK[:tracks])
+    return (int(m.group(1)) if m else None), sum(d64.SECTORS_PER_TRACK[:tracks])
 
 
 def read_disk_to_file(path, tracks, on_progress=None, proc_store=None, cancel_event=None,
@@ -588,7 +266,7 @@ def read_disk_flags(drive=None):
         r = _run_bounded(["cbmctrl", "download", drive, "0x1c", "3", path], 5, quiet=True)
         if r is None or r[0] != 0 or not os.path.exists(path):
             return None
-        b = _read_bytes(path)
+        b = d64._read_bytes(path)
     return (b[0], b[2] & 0x10) if len(b) == 3 else None
 
 
@@ -605,21 +283,6 @@ def clear_disk_flag(drive=None):
         _run_bounded(["cbmctrl", "upload", drive, "0x1c", path], 5, quiet=True)
 
 
-def duration_text(seconds):
-    """A duration as minutes and seconds, "16 min 18 s" (Antti, 2026-12-03: no decimal
-    minutes; in Finland, and Europe generally, only seconds take fractions)."""
-    seconds = int(round(seconds))
-    m, s = divmod(seconds, 60)
-    return f"{m} min {s} s" if m else f"{s} s"
-
-
-def status_gist(text):
-    """The first clause of a message, for the status bar (Antti, 2026-12-03: long texts ran
-    under the busy dot; the full text stays in the dialog or progress window)."""
-    first = re.split(r"[,.;:]\s", text.strip(), maxsplit=1)[0].rstrip(".")
-    return first
-
-
 def format_check(name):
     """None when the disk lists under `name` after a format, else what to say. cbmforng's
     exit code isn't enough: on an empty drive it exited 0, printed `00, OK,00,00` and
@@ -632,117 +295,6 @@ def format_check(name):
     return (f"the formatter reported success, but drive {DRIVE} " +
             (f'lists the disk as "{cbm_display(got)}"' if got else "shows no readable disk") +
             " afterwards. Is there a write-enabled disk in the drive, with the lever closed?")
-
-
-def image_file_data(img, t, s):
-    """The bytes of the file whose chain starts at t/s in a .d64 image (254 per sector,
-    the last sector up to its link's byte count). Raises ValueError on a broken chain."""
-    out, seen = bytearray(), set()
-    while True:
-        if not (1 <= t <= 40 and 0 <= s < SECTORS_PER_TRACK[t - 1]) or (t, s) in seen:
-            raise ValueError(f"broken chain at {t}/{s}")
-        seen.add((t, s))
-        o = _blk(t, s) * 256
-        blk = img[o:o + 256]
-        if blk[0] == 0:
-            return bytes(out + blk[2:blk[1] + 1])
-        out += blk[2:]
-        t, s = blk[0], blk[1]
-
-
-def _listed_entries(img):
-    """[(offset, 32-byte entry)] of a .d64's listed directory entries, in directory order."""
-    out, t, s, seen = [], 18, 1, set()
-    while t and (t, s) not in seen and len(seen) < 18:
-        seen.add((t, s))
-        o = _blk(t, s) * 256
-        for k in range(8):
-            if img[o + 32 * k + 2]:
-                out.append((o + 32 * k, bytes(img[o + 32 * k:o + 32 * k + 32])))
-        t, s = img[o], img[o + 1]
-    return out
-
-
-def rebuild_image(src, out_path):
-    """Build a fresh 35-track .d64 at out_path holding the same files as the image `src`
-    (bytes), in the same directory order, written one after the other by VICE's c1541,
-    so each file is in one piece. Names, type bytes (locked flags too) and the disk name
-    and ID are copied byte for byte afterwards, so graphics characters survive c1541's
-    ASCII-to-PETSCII name conversion. Every file's data is compared with the original
-    before returning. A file listed twice (entries starting at the same sector, with the
-    same type and size: analyze_image's same_file) stays one file with two entries; c1541
-    writes a 1-block placeholder for the second, which is then pointed at the first's
-    chain and freed in the BAM. Returns None or the reason it can't be done (nothing is
-    written to out_path then)."""
-    if common._C1541 is None:
-        return "VICE's c1541 wasn't found"
-    try:
-        info = analyze_image(src)
-    except ValueError as e:
-        return str(e)
-    if info["tracks"] != 35:
-        return "this is a 40-track disk; Rebuild only handles 35-track disks so far"
-    if info["problems"]:
-        return "it can't be copied cleanly:\n• " + "\n• ".join(info["problems"])
-    entries = _listed_entries(src)
-    if not entries:
-        return "the disk has no files"
-    with tempfile.TemporaryDirectory() as tmp:
-        build = os.path.join(tmp, "rebuild.d64")
-        cmd = [common._C1541, "-format", "rebuild,00", "d64", build, "-attach", build]
-        data, twin_of, first = [], {}, {}
-        for i, (_, e) in enumerate(entries):
-            key = (e[3], e[4], e[2] & 0x07, e[30] | e[31] << 8)
-            if key in first:                 # one file listed twice: a placeholder for now
-                twin_of[i] = first[key]
-                data.append(data[first[key]])
-                f = os.path.join(tmp, f"{i:03d}.bin")
-                with open(f, "wb") as fh:
-                    fh.write(b"\x00")
-                cmd += ["-write", f, f"f{i:03d}"]
-                continue
-            first[key] = i
-            try:
-                data.append(image_file_data(src, e[3], e[4]))
-            except ValueError as err:
-                return f'"{e[5:21].rstrip(bytes([0xA0])).decode("latin-1")}": {err}'
-            f = os.path.join(tmp, f"{i:03d}.bin")
-            with open(f, "wb") as fh:
-                fh.write(data[-1])
-            cmd += ["-write", f, f"f{i:03d}"]
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **common._C1541_ENV},
-                               timeout=120)
-        except (OSError, subprocess.TimeoutExpired) as err:
-            return f"c1541 failed: {err}"
-        if r.returncode != 0 or not os.path.exists(build):
-            return f"c1541 failed: {(r.stderr or r.stdout).strip()[-200:]}"
-        new = bytearray(_read_bytes(build))
-        if len(new) != 174848:
-            return f"c1541 made an image of {len(new)} bytes"
-        bam = _blk(18, 0) * 256
-        new[bam + 0x90:bam + 0xAB] = src[bam + 0x90:bam + 0xAB]      # name, ID, DOS type
-        built = _listed_entries(new)
-        if len(built) != len(entries):
-            return f"c1541 wrote {len(built)} of {len(entries)} files"
-        for (o, _), (_, e) in zip(built, entries):
-            new[o + 2] = e[2]                                       # type byte, flags
-            new[o + 5:o + 21] = e[5:21]                             # the name, raw
-        for i, j in twin_of.items():
-            o, oj = built[i][0], built[j][0]
-            pt, ps = new[o + 3], new[o + 4]                         # the placeholder's block
-            new[o + 3:o + 5] = new[oj + 3:oj + 5]                   # same chain as the first
-            new[o + 30:o + 32] = new[oj + 30:oj + 32]               # same block count
-            b = bam + 4 * pt
-            new[b + 1 + ps // 8] |= 1 << (ps % 8)                   # placeholder block free
-            new[b] += 1
-            new[_blk(pt, ps) * 256:_blk(pt, ps) * 256 + 256] = bytes(256)   # and blank
-        for (_, b), (_, e), d in zip(_listed_entries(new), entries, data):
-            if b[2] != e[2] or b[5:21] != e[5:21] or image_file_data(new, b[3], b[4]) != d:
-                return "the rebuilt image doesn't match the original (checked before writing)"
-        with open(out_path, "wb") as fh:
-            fh.write(new)
-    return None
 
 
 def probe_disk(proc_store=None, cancel_event=None, track18=True):
@@ -778,12 +330,12 @@ def _probe_disk(proc_store=None, cancel_event=None, track18=True):
             if cancel_event is not None and cancel_event.is_set():
                 res["error"] = "cancelled"
                 return res
-            data = _read_bytes(p18) if os.path.exists(p18) else b""
+            data = d64._read_bytes(p18) if os.path.exists(p18) else b""
             if r is None or r[0] != 0 or len(data) not in common.IMAGE_FORMATS or \
                     not re.search(r'\d+ blocks copied', r[1]):
                 res["error"] = "could not read the directory track (18)"
                 return res
-            bam = data[_blk(18, 0) * 256:_blk(18, 0) * 256 + 256]
+            bam = data[d64._blk(18, 0) * 256:d64._blk(18, 0) * 256 + 256]
             res["double_sided"] = bam[3] == 0x80
             res["disk_name"] = bam[0x90:0xA0].rstrip(b"\xa0").decode("latin-1")
             res["ext_bam"] = ("SpeedDOS-style" if any(bam[0xC0:0xD4]) else
@@ -799,23 +351,23 @@ def _probe_disk(proc_store=None, cancel_event=None, track18=True):
             reset_and_settle()
             return res
         res["t36_checked"] = True
-        data = _read_bytes(p36) if os.path.exists(p36) else b""
+        data = d64._read_bytes(p36) if os.path.exists(p36) else b""
         if len(data) == 196608 and r[0] == 0 and re.search(r'\d+ blocks copied', r[1]):
             # No error table: d64copy left it out because nothing failed (seen on full
             # reads; single-track reads have so far always included one).
             res["t36_readable"], res["t36_ok"] = True, 17
-            b = data[_blk(36, 0) * 256:_blk(37, 0) * 256]
+            b = data[d64._blk(36, 0) * 256:d64._blk(37, 0) * 256]
             res["t36_data"] = any(any(b[i:i + 256]) and not (b[i] == 0x4B and not any(
                 x != 1 for x in b[i + 1:i + 256])) for i in range(0, len(b), 256))
         elif len(data) == 197376:                    # 40 tracks + error bytes
-            codes = [data[196608 + _blk(36, s)] for s in range(17)]
+            codes = [data[196608 + d64._blk(36, s)] for s in range(17)]
             res["t36_ok"] = sum(1 for c in codes if c == 1)
             res["t36_readable"] = res["t36_ok"] == 17
             res["t36_partial"] = 0 < res["t36_ok"] < 17
             for s in range(17):
                 if codes[s] != 1:
                     continue
-                b = data[_blk(36, s) * 256:_blk(36, s) * 256 + 256]
+                b = data[d64._blk(36, s) * 256:d64._blk(36, s) * 256 + 256]
                 if any(b) and not (b[0] == 0x4B and not any(x != 1 for x in b[1:])):
                     res["t36_data"] = True
     common.log_event(f"--- disk check result: {res}")
@@ -876,7 +428,7 @@ def _drive_mem_read(addr, count, tmp, proc_store=None, cancel_event=None):
                      proc_store)
     if r is None or r[0] != 0 or not os.path.exists(path):
         return None
-    data = _read_bytes(path)
+    data = d64._read_bytes(path)
     return data if len(data) == count else None
 
 
@@ -1014,10 +566,10 @@ def read_track_raw(track, tmp, proc_store=None, home=False, cancel_event=None):
         return None, None, False
     rc = stream_cmd(["d64copy", "-s", str(track), "-e", str(track), "-r", "0", "-E", "always",
                      DRIVE, path], lambda t: None, proc_store, stall_after=HEALTH_TRACK_STALL)
-    raw = _read_bytes(path) if os.path.exists(path) else b""
+    raw = d64._read_bytes(path) if os.path.exists(path) else b""
     if os.path.exists(path):
         os.remove(path)
-    n, first = SECTORS_PER_TRACK[track - 1], _blk(track, 0)
+    n, first = d64.SECTORS_PER_TRACK[track - 1], d64._blk(track, 0)
     blocks = {174848: 683, 175531: 683, 196608: 768, 197376: 768}.get(len(raw))
     if blocks is None or first + n > blocks:
         return None, None, rc == STALLED
@@ -1049,7 +601,7 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
     res = {"tracks": {}, "stalls": [], "lost": None, "cancelled": False, "empty": False, "moved": None}
     ref_id = None
     none_read = lambda codes: not codes or not any(c == 1 for c in codes)
-    total = sum(SECTORS_PER_TRACK[:40])
+    total = sum(d64.SECTORS_PER_TRACK[:40])
     data, errs = bytearray(total * 256), bytearray(total)
     common.log_event(f"--- disk health check on drive {DRIVE}, tracks 1–{tracks}")
     order = list(range(1, tracks + 1))
@@ -1067,7 +619,7 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
                 break
             res["tracks"][t] = codes
             if codes is not None:
-                first, n = _blk(t, 0), SECTORS_PER_TRACK[t - 1]
+                first, n = d64._blk(t, 0), d64.SECTORS_PER_TRACK[t - 1]
                 data[first * 256:(first + n) * 256] = tdata
                 errs[first:first + n] = bytes(codes)
             if stalled:
@@ -1110,9 +662,9 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
         reset_and_settle()
         if max(res["tracks"], default=0) > 35 and not res["moved"]:
             recover_head()
-    bam = data[_blk(18, 0) * 256:_blk(18, 0) * 256 + 256]
+    bam = data[d64._blk(18, 0) * 256:d64._blk(18, 0) * 256 + 256]
     res["ext_bam"] = any(bam[0xC0:0xD4]) or any(bam[0xAC:0xC0])     # SpeedDOS or DolphinDOS style
-    blocks = total if extra_tracks(res) in ("full", "partial") else sum(SECTORS_PER_TRACK[:35])
+    blocks = total if extra_tracks(res) in ("full", "partial") else sum(d64.SECTORS_PER_TRACK[:35])
     res["image"] = bytes(data[:blocks * 256]) + bytes(errs[:blocks])
     return res
 
@@ -1215,7 +767,7 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
     sectors that didn't read cleanly]}, "image": .d64 with an error table, 40 tracks when
     anything read on 36–40}. Reads only; ends with the head on track 18 and an `I`."""
     res = {"tracks": {}, "cancelled": False, "lost": None, "error": None, "raw": {}, "moved": None}
-    total = sum(SECTORS_PER_TRACK[:40])
+    total = sum(d64.SECTORS_PER_TRACK[:40])
     data, errs = bytearray(total * 256), bytearray(total)
     cancelled = lambda: cancel_event is not None and cancel_event.is_set()
     common.log_event(f"--- salvage read on drive {DRIVE}, tracks 1–40, drive code (salv.s)")
@@ -1249,7 +801,7 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
             if cancelled():
                 res["cancelled"] = True
                 break
-            n, first = SECTORS_PER_TRACK[t - 1], _blk(t, 0)
+            n, first = d64.SECTORS_PER_TRACK[t - 1], d64._blk(t, 0)
             codes, jobs, silent = [0] * n, [], False
             for sec in range(n):
                 caps, got, fails = [], None, []
@@ -1321,7 +873,7 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
     if not res["cancelled"] and not res["lost"] and not res["error"] and not res["moved"]:
         recover_head()                      # bump, track 18, `I`: the DOS starts afresh
     got40 = any(c in _SALVAGE_KEEP for t in range(36, 41) for c in res["tracks"].get(t, []))
-    blocks = total if got40 else sum(SECTORS_PER_TRACK[:35])
+    blocks = total if got40 else sum(d64.SECTORS_PER_TRACK[:35])
     res["image"] = bytes(data[:blocks * 256]) + bytes(errs[:blocks])
     return res
 
@@ -1333,7 +885,7 @@ def describe_salvage(res):
     last = 40 if len(res["image"]) > 175531 else 35
     ok = sum(1 for t in range(1, last + 1) for c in res["tracks"].get(t, []) if c == 0x01)
     sums = sum(1 for t in range(1, last + 1) for c in res["tracks"].get(t, []) if c == 0x05)
-    want = sum(SECTORS_PER_TRACK[:last])
+    want = sum(d64.SECTORS_PER_TRACK[:last])
     lines = []
     for t in range(1, last + 1):
         if t not in res["tracks"]:
@@ -1441,7 +993,7 @@ def describe_health(res):
         verdict = (f"Drive {DRIVE} stopped answering after track {res['lost']}: switch it off and "
                    f"on again. {bad} bad sectors on the {done} tracks read.")
     elif not bad and not unread:
-        verdict = (f"Healthy: all {sum(SECTORS_PER_TRACK[:last])} sectors read on the first try{shape}"
+        verdict = (f"Healthy: all {sum(d64.SECTORS_PER_TRACK[:last])} sectors read on the first try{shape}"
                    + (f"; the read hung {len(res['stalls'])} time(s) and recovered." if res["stalls"] else ".")
                    + note)
     else:
@@ -1880,7 +1432,7 @@ def listing_differences(listing, b):
     added = {n.upper().encode("latin-1") for n in b.get("added", [])}
 
     def key_body(x):
-        return (_petscii_key(_entry_name(x)), FILE_TYPES.get(x[0] & 0x07, "?").lower(), x[28] | x[29] << 8)
+        return (_petscii_key(_entry_name(x)), d64.FILE_TYPES.get(x[0] & 0x07, "?").lower(), x[28] | x[29] << 8)
     now = sorted((_petscii_key(n.encode("latin-1", "replace")), t.lower().strip("*<"), bl)
                  for bl, n, t in listing)
     full = sorted(key_body(x) for x in then)
@@ -3675,7 +3227,7 @@ class DiskMasher(tk.Tk):
         if lbl is not None and msg:
             room = lbl.winfo_width() if lbl.winfo_width() > 50 else 1050
             if tkfont.nametofont("TkDefaultFont").measure(msg) > room - 8:
-                msg = status_gist(msg) + "."
+                msg = common.status_gist(msg) + "."
         self._status_text, self._raw_showing = msg, False
         self._sv.set(msg)
 
@@ -4506,7 +4058,7 @@ class DiskMasher(tk.Tk):
         ttk.Checkbutton(fmt_frame, text="Format disk before writing",
                         variable=prefmt_var, command=lambda: _toggle()).grid(
             row=0, column=0, columnspan=4, sticky="w")
-        dname, did = ("DISK", "01") if ext == ".d81" else image_format_header(_read_bytes(path))
+        dname, did = ("DISK", "01") if ext == ".d81" else d64.image_format_header(d64._read_bytes(path))
         hdr_lbl = ttk.Label(fmt_frame, text=f'With the image\'s name and ID: "{dname}" {did}',
                             font=("Menlo", 10), anchor="w")
         hdr_lbl.grid(row=1, column=0, columnspan=4, sticky="w", padx=4, pady=4)
@@ -4807,7 +4359,7 @@ class DiskMasher(tk.Tk):
                         report.append(f"{expected - copied} of {expected} blocks couldn't be "
                                       "read (marked in the image's error table).")
                     try:
-                        report += describe_image(analyze_image(_read_bytes(out_path)))
+                        report += d64.describe_image(d64.analyze_image(d64._read_bytes(out_path)))
                     except (ValueError, OSError) as e:
                         report.append(f"(no analysis: {e})")
                 elif os.path.exists(part):
@@ -5009,7 +4561,7 @@ class DiskMasher(tk.Tk):
         def _do_format():
             dname = name_var.get().strip() or "DISKNAME"
             did   = id_var.get().strip() or "01"
-            problem = format_header_problem(dname, did)
+            problem = d64.format_header_problem(dname, did)
             if problem:
                 messagebox.showerror("Format", problem, parent=dlg)
                 return
@@ -5153,7 +4705,7 @@ class DiskMasher(tk.Tk):
                         "may be partly erased; erase again to finish the job.")
                     return
                 if not ok:
-                    self._set_status(f"Erase failed: {status_gist(msg)}.")
+                    self._set_status(f"Erase failed: {common.status_gist(msg)}.")
                     messagebox.showerror("Erase failed", f"Erase failed: {msg}.")
                     self.cbm_pane.refresh()
                     return
@@ -5245,12 +4797,12 @@ class DiskMasher(tk.Tk):
         box = ttk.LabelFrame(dlg, text="New format", padding=(8, 4))
         box.grid(row=1, column=0, sticky="ew", padx=10, pady=4)
         ttk.Label(box, text="Name:").grid(row=0, column=0, sticky="e", padx=(4, 4))
-        safe_name = _format_safe(name.upper().encode("latin-1", "replace")) and name
+        safe_name = d64._format_safe(name.upper().encode("latin-1", "replace")) and name
         name_var = tk.StringVar(value=cbm_display(safe_name) if safe_name else "DISKNAME")   # as Format shows it
         ttk.Entry(box, textvariable=name_var, width=18).grid(row=0, column=1, sticky="w")
         ttk.Label(box, text="ID:").grid(row=0, column=2, sticky="e", padx=(12, 4))
         did = self.cbm_pane.disk_id
-        id_var = tk.StringVar(value=cbm_display(did) if len(did) == 2 and _format_safe(did.upper().encode()) else "01")
+        id_var = tk.StringVar(value=cbm_display(did) if len(did) == 2 and d64._format_safe(did.upper().encode()) else "01")
         ttk.Entry(box, textvariable=id_var, width=5).grid(row=0, column=3, sticky="w", pady=(0, 4))
         forty = tk.BooleanVar(value=False)
         ttk.Checkbutton(box, variable=forty, text="40 tracks (cbmforng -x)").grid(
@@ -5258,7 +4810,7 @@ class DiskMasher(tk.Tk):
 
         def _go():
             dname, dname_id = name_var.get().strip() or "DISKNAME", id_var.get().strip() or "01"
-            problem = format_header_problem(dname, dname_id)
+            problem = d64.format_header_problem(dname, dname_id)
             if problem:
                 messagebox.showerror("Test for reuse", problem, parent=dlg)
                 return
@@ -5355,7 +4907,7 @@ class DiskMasher(tk.Tk):
                     self.fs_pane._load(os.path.basename(image_path))
                 if raw_path:
                     _append(f"Raw reads of the sectors that didn't read cleanly: {raw_path}\n")
-                _append(f"\nTook {duration_text(time.monotonic() - started)}.\n")
+                _append(f"\nTook {common.duration_text(time.monotonic() - started)}.\n")
                 prog.title("Salvage " + ("cancelled" if res["cancelled"] else "done"))
                 self._set_status(summary)
                 pbar.stop()
@@ -5417,7 +4969,7 @@ class DiskMasher(tk.Tk):
             def done():
                 pbar.stop()
                 pbar.pack_forget()
-                took = duration_text(time.monotonic() - started)
+                took = common.duration_text(time.monotonic() - started)
                 if cancel_event.is_set():
                     if res is not None:
                         # Cancelled while reading: what was read so far still counts (a
@@ -5435,7 +4987,7 @@ class DiskMasher(tk.Tk):
                 if prep:
                     _append(f"\n{prep}.\n")
                     prog.title("Health check failed")
-                    self._set_status(prep.split(":")[0] + ": " + status_gist(prep.split(":", 1)[1]) + "."
+                    self._set_status(prep.split(":")[0] + ": " + common.status_gist(prep.split(":", 1)[1]) + "."
                                      if ":" in prep else prep + ".")
                     prog._finish()
                     self.cbm_pane.refresh()
@@ -5903,8 +5455,8 @@ class DiskMasher(tk.Tk):
                                   f"{stats['expected'] - stats['copied']} blocks couldn't be read.")
                     return
                 o["read_ok"] = True
-                src = _read_bytes(original)
-                info = analyze_image(src)
+                src = d64._read_bytes(original)
+                info = d64.analyze_image(src)
                 names = [x["name"].upper() for x in info["files"]]
                 if len(names) != len(listing) or any(
                         a != b.upper() for a, (_, b, _) in zip(names, listing)
@@ -5931,7 +5483,7 @@ class DiskMasher(tk.Tk):
                 if info["problems"]:          # refused below anyway: ask nothing first
                     hidden = []
                 else:
-                    hidden = describe_hidden(info)
+                    hidden = d64.describe_hidden(info)
                 if hidden:
                     # Games and demos keep loader data outside the files and load it by
                     # track and sector (Antti, 2026-12-01): Rebuild would lose it and move
@@ -5948,7 +5500,7 @@ class DiskMasher(tk.Tk):
                         o["declined"] = True
                         return
                     o["dropped"] = len(info["hidden"])
-                links = [] if info["problems"] else describe_cross_links({"cross_links": info["cross_links"]})
+                links = [] if info["problems"] else d64.describe_cross_links({"cross_links": info["cross_links"]})
                 if links:
                     # Ask first (Antti, 2026-11-27: detect, report, and Rebuild asks).
                     a = ask("Cross-linked files",
@@ -5964,7 +5516,7 @@ class DiskMasher(tk.Tk):
 
                 step("build", "Copying the files into a fresh image…")
                 built = os.path.join(tmp, "rebuilt.d64")
-                err = rebuild_image(src, built)
+                err = d64.rebuild_image(src, built)
                 if err:
                     o["error"] = f"Can't rebuild this disk: {err}"
                     return
@@ -5973,7 +5525,7 @@ class DiskMasher(tk.Tk):
 
                 if do_fmt:
                     step("format", "Formatting with 35 tracks…")
-                    name, disk_id = image_format_header(src)
+                    name, disk_id = d64.image_format_header(src)
                     o["touched"] = True
                     err = format_disk(name, disk_id, proc_store, cancel_event)
                     if cancel_event.is_set():
@@ -6010,11 +5562,11 @@ class DiskMasher(tk.Tk):
                     o["error"] = ("Reading the rebuilt disk back failed "
                                   f"({err or str(stats['expected'] - stats['copied']) + ' blocks unreadable'}).")
                     return
-                got, want = _read_bytes(back)[:174848], _read_bytes(built)
+                got, want = d64._read_bytes(back)[:174848], d64._read_bytes(built)
                 if got != want:
-                    bad = [f"{t}/{s}" for t in range(1, 36) for s in range(SECTORS_PER_TRACK[t - 1])
-                           if got[_blk(t, s) * 256:_blk(t, s) * 256 + 256]
-                           != want[_blk(t, s) * 256:_blk(t, s) * 256 + 256]]
+                    bad = [f"{t}/{s}" for t in range(1, 36) for s in range(d64.SECTORS_PER_TRACK[t - 1])
+                           if got[d64._blk(t, s) * 256:d64._blk(t, s) * 256 + 256]
+                           != want[d64._blk(t, s) * 256:d64._blk(t, s) * 256 + 256]]
                     o["error"] = (f"The disk doesn't read back as written: {len(bad)} sector(s) "
                                   f"differ ({', '.join(bad[:8])}{'…' if len(bad) > 8 else ''}).")
                     return
