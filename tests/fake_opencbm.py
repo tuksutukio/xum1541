@@ -8,6 +8,9 @@ scripts named after the tools on PATH. State lives in $FAKE_CBM_DIR:
   calls.log      one line per invocation: the tool and its arguments
   jobs.log       one line per job put in job slot 2: "<code hex> <track> <sector>"
 
+A reset zeroes the disk ID at $12/$13; with scenario["disk_ids"] (hex, a list consumed one
+per call) every d64copy puts that ID there, as the DOS's read of track 18 does.
+
 Jobs complete at once: $E0 (execute) and $90 (write) answer $08 when the scenario says
 the disk is write protected, everything else $01, unless scenario["job_results"]
 overrides a code. With scenario["disk"] (a .d64 path), $80 reads that image's sector
@@ -199,7 +202,9 @@ def cbmctrl(args, sc):
             return v.get("rc", 0)
         print(v)
     elif cmd == "reset":
-        pass
+        m = _mem()                              # the DOS forgets the disk ID at a reset
+        m[0x12:0x14] = b"\0\0"
+        _save_mem(m)
     elif cmd == "status":
         pending = os.path.join(STATE, "status.pending")
         if os.path.exists(pending):
@@ -263,6 +268,10 @@ def d64copy(args, sc):
     writing an image (`d64copy <image> <unit>`) copies it onto the disk, a full read copies
     the disk out, track 18 reads from it, and track 36 isn't there."""
     start = args[args.index("-s") + 1] if "-s" in args else "full"
+    if "disk_ids" in sc:                        # the ID the DOS learns reading track 18 first
+        m = _mem()
+        m[0x12:0x14] = bytes.fromhex(_next(sc, "disk_ids"))
+        _save_mem(m)
     entry = sc.get("d64copy", {}).get(start)
     if entry is None and sc.get("dos"):
         if args[-1].isdigit():                       # write: d64copy <image> <unit>

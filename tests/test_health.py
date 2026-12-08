@@ -157,6 +157,47 @@ class Engine(FakeTools):
         self.assertTrue(d.describe_health(res)[0].startswith("Cancelled after 3 tracks"))
 
 
+class DiskMoved(FakeTools):
+    """2026-12-08: the disk taken out or swapped during a check. The change flag can't show
+    it (d64copy's drive code sets it every run), the disk ID d64copy leaves at $12/$13 can."""
+    def setUp(self):
+        super().setUp()
+        self.image = self.write_file("disk.d64", make_d64(name="WORK"))
+        self.dead = self.write_file("dead.d64", make_d64(errors={(t, s): 3 for t in range(1, 36)
+                                                               for s in range(d.SECTORS_PER_TRACK[t - 1])}))
+
+    def test_taken_out(self):
+        self.scenario(disk=self.image, dos=True, disk_ids=["3031"] * 4 + ["0000"],
+                      d64copy={str(t): {"image": self.dead, "out": "0 blocks copied."} for t in range(5, 41)})
+        seen = []
+        res = d.check_disk_health(on_track=lambda t, c, s: seen.append(t))
+        self.assertEqual(seen, [1, 2, 3, 4])            # no "no answer" line for track 5
+        self.assertEqual(res["moved"], (5, "out"))
+        self.assertEqual(list(res["tracks"]), [1, 2, 3, 4])
+        verdict = d.describe_health(res)[0]
+        self.assertTrue(verdict.startswith("Stopped at track 5: the disk was taken out"), verdict)
+        self.assertIn("0 bad sectors on the 4 tracks read", verdict)
+
+    def test_another_disk(self):
+        self.scenario(disk=self.image, dos=True, disk_ids=["3031"] * 3 + ["4142"])
+        res = d.check_disk_health()
+        self.assertEqual(res["moved"], (4, "another disk"))
+        self.assertIn("another disk is in the drive", d.describe_health(res)[0])
+
+    def test_damage_without_an_id_change_carries_on(self):
+        self.scenario(disk=self.image, dos=True, disk_ids=["3031"],
+                      d64copy={"5": {"image": self.dead, "out": "0 blocks copied."}})
+        res = d.check_disk_health()
+        self.assertIsNone(res["moved"])
+        self.assertEqual(len(res["tracks"]), 40)
+
+    def test_a_dead_track_18_never_sets_a_reference(self):
+        # The DOS can't read 18: the ID stays 00 00 throughout, and nothing is judged by it.
+        self.scenario(disk=self.image, dos=True, disk_ids=["0000"],
+                      d64copy={"5": {"image": self.dead, "out": "0 blocks copied."}})
+        self.assertIsNone(d.check_disk_health()["moved"])
+
+
 class Describe(unittest.TestCase):
     def test_unread_sectors_and_ranges(self):
         res = {"tracks": {19: [3] + [0] * 18, 20: [3] + [0] * 18, 22: [1] * 18 + [5]},

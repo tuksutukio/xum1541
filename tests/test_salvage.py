@@ -99,7 +99,7 @@ class SalvDrive:
 
 
 class Salvage(unittest.TestCase):
-    def run_on(self, errors, flaky=None, cancel_after=None, foreign_rom=False):
+    def run_on(self, errors, flaky=None, cancel_after=None, foreign_rom=False, moved_at=None):
         raw = {(t, s): payload(t, s) for t in range(1, 36) for s in range(SPT[t - 1])}
         img = make_d64(name="WORK", raw=raw)
         drv = SalvDrive(img, errors, flaky)
@@ -114,7 +114,13 @@ class Salvage(unittest.TestCase):
         ev = threading.Event()
         try:
             seen = []
-            res = d.salvage_disk(lambda t, c: (seen.append(t), cancel_after == t and ev.set()), cancel_event=ev)
+            def on_track(t, c):
+                seen.append(t)
+                if cancel_after == t:
+                    ev.set()
+                if moved_at == t:
+                    drv.mem[d.WPSW] = 1         # the drive latched a sensor change
+            res = d.salvage_disk(on_track, cancel_event=ev)
         finally:
             (d._drive_mem_write, d._drive_job, d._drive_mem_read, d.reset_and_settle, d.recover_head,
              d._run_bounded, d.drive_status) = saved
@@ -179,6 +185,16 @@ class Salvage(unittest.TestCase):
         self.assertEqual(res["image"][174848 + d._blk(3, 3)], 5)
         o = d._blk(3, 3) * 256
         self.assertEqual(res["image"][o:o + 100], img[o:o + 100])
+
+    def test_disk_taken_out(self):
+        # 2026-12-08: the reset at the start set the flag; it's cleared, so a set flag after
+        # a track is a change since.
+        _, res, seen, _ = self.run_on({(3, s): 3 for s in range(10, 21)}, moved_at=3)
+        self.assertEqual(seen, [1, 2, 3])
+        self.assertEqual(res["moved"], 3)
+        summary, lines = d.describe_salvage(res)
+        self.assertTrue(summary.startswith("Stopped at track 3: the disk was taken out"))
+        self.assertEqual(lines, ["Track  3: the disk was taken out or moved during this track; 11 sectors not read"])
 
     def test_cancel(self):
         _, res, _, _ = self.run_on({}, cancel_after=2)

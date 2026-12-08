@@ -262,6 +262,15 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   nothing to undo, because the pane took the listing's joined ID+DOS-type field (`2022`) as the ID: fixed in
   e3c1e7c, after which Undo restored the order. Make first on a LYKIA copy with opaque tape: refused, backup
   marked unused; Undo didn't offer it (it named the other copy's Undo instead: same name and ID, see OPEN.md).
+- **2026-12-08, 1541, DISKNAME, the disk taken out during reads (uncommitted, then committed with these notes):**
+  measured first in the shell: a reset sets the change flag `$1C`, `I` clears it (1.4 s), and every one-track
+  `d64copy` (warp or `--no-warp`) sets it again with the disk untouched and the ID kept, so the flag is useless
+  around `d64copy`; but after a reset, `d64copy` leaves the disk ID in `$12/$13` (its DOS read of track 18).
+  Check health, disk pulled at track 10 and left out: track 11's read failed at once (`21,READ ERROR,18,00`,
+  4.4 s), stopped with "the disk was taken out", 0 bad sectors on 10 tracks. Salvage, pulled at track 5 and left
+  out: stopped after track 6 (20/21 read). Again, put straight back in: stopped after track 6 too (10/21 read, the
+  latch caught it). Afterwards the stopped track's wording was changed (no "no answer" line in the health check;
+  Salvage names the track as taken out), not yet seen on screen.
 
 ## Hand tests waiting (changed, not yet seen on screen)
 

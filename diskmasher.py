@@ -728,6 +728,8 @@ def format_disk(name, disk_id, proc_store=None, cancel_event=None, tracks=35):
 DISK_WATCH_EVERY = 1000         # ms between polls (Antti, 2026-12-03: 1 s; the drive latches changes anyway)
 DISK_WATCH_FAILS = 3            # failed reads in a row before the watch pauses (drive or adapter gone)
 DISK_WATCH_MODELS = ("1540 or 1541", "1541", "1570")
+WPSW = 0x1C                     # the 1541 DOS's disk-change flag
+DISK_ID = 0x12                  # the disk ID the DOS learnt from the BAM (00 00 after a reset)
 
 
 def read_disk_flags(drive=None):
@@ -1196,7 +1198,8 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
     such track costs the DOS's read retries, about 8 s of head movement (Antti, 2026-12-02:
     a check of an empty drive). A damaged disk loses single sectors there (2026-12-02's
     scratched flippy), not both whole tracks."""
-    res = {"tracks": {}, "stalls": [], "lost": None, "cancelled": False, "empty": False}
+    res = {"tracks": {}, "stalls": [], "lost": None, "cancelled": False, "empty": False, "moved": None}
+    ref_id = None
     none_read = lambda codes: not codes or not any(c == 1 for c in codes)
     total = sum(SECTORS_PER_TRACK[:40])
     data, errs = bytearray(total * 256), bytearray(total)
@@ -1221,6 +1224,23 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
                 errs[first:first + n] = bytes(codes)
             if stalled:
                 res["stalls"].append(t)
+            # The disk taken out or swapped (2026-12-08). The change flag can't tell: d64copy's
+            # drive code sets it on every run. But d64copy reads track 18 through the DOS after
+            # the reset, which leaves the disk ID in $12/$13 (00 00 when that read failed).
+            # Tracks 1–35 only: beyond them a leftover 40-track format can carry another ID.
+            ident = _drive_mem_read(DISK_ID, 2, tmp, proc_store, cancel_event) if t <= 35 else None
+            if ident and ident != b"\0\0":
+                if ref_id is None and not none_read(codes):
+                    ref_id = ident
+                elif ref_id is not None and ident != ref_id:
+                    res["moved"] = (t, "another disk")
+            elif ident and ref_id is not None and none_read(codes):
+                res["moved"] = (t, "out")
+            if res["moved"]:
+                del res["tracks"][t]        # not this disk's result: no verdict, no track line
+                log_event(f"--- health check: {'another disk' if res['moved'][1] != 'out' else 'no disk'}"
+                          f" at track {t}, stopped")
+                break
             if on_track:
                 on_track(t, codes, stalled)
             if t == 1 and none_read(codes) and 18 in order:
@@ -1240,7 +1260,7 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
                     break
     if not res["cancelled"] and not res["lost"]:
         reset_and_settle()
-        if max(res["tracks"], default=0) > 35:
+        if max(res["tracks"], default=0) > 35 and not res["moved"]:
             recover_head()
     bam = data[_blk(18, 0) * 256:_blk(18, 0) * 256 + 256]
     res["ext_bam"] = any(bam[0xC0:0xD4]) or any(bam[0xAC:0xC0])     # SpeedDOS or DolphinDOS style
@@ -1346,7 +1366,7 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
     "lost": track or None, "error": text or None, "raw": {(t, s): [raw GCR captures of
     sectors that didn't read cleanly]}, "image": .d64 with an error table, 40 tracks when
     anything read on 36–40}. Reads only; ends with the head on track 18 and an `I`."""
-    res = {"tracks": {}, "cancelled": False, "lost": None, "error": None, "raw": {}}
+    res = {"tracks": {}, "cancelled": False, "lost": None, "error": None, "raw": {}, "moved": None}
     total = sum(SECTORS_PER_TRACK[:40])
     data, errs = bytearray(total * 256), bytearray(total)
     cancelled = lambda: cancel_event is not None and cancel_event.is_set()
@@ -1370,6 +1390,13 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
         # A bump first: the controller then knows where the head is, whatever is on the disk.
         if not res["error"] and _drive_mem_write(_HDR2, bytes([1, 0]), tmp, proc_store, cancel_event):
             _drive_job(0xC0, tmp, proc_store, cancel_event)
+        # The disk-change flag (WPSW, $1C; CLAUDE.md "Disk change detection"): the reset above
+        # set it, and nothing here goes through the DOS, so it would stay set. Cleared now, a
+        # set flag after a track means the disk was taken out or moved since (2026-12-08).
+        # Safe: the closing recover_head() sends `I`, so the DOS learns the disk ID again.
+        # 1541/1570 only, where we've measured it.
+        watch = not res["error"] and re.search(r'\b15(40|41|70)\b', model) and \
+            _drive_mem_write(WPSW, b"\x00", tmp, proc_store, cancel_event)
         for t in ([] if res["error"] else tracks):
             if cancelled():
                 res["cancelled"] = True
@@ -1433,13 +1460,17 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
             log_event(f"--- salvage track {t}: " + ", ".join(jobs))
             if on_track:
                 on_track(t, codes)
+            if watch and (_drive_mem_read(WPSW, 1, tmp, proc_store, cancel_event) or b"\0")[0]:
+                res["moved"] = t
+                log_event(f"--- salvage: the disk was taken out or moved during track {t}, stopped")
+                break
             if silent:
                 det = _run_bounded(["cbmctrl", "detect"], 10)
                 if not det or det[0] != 0 or DRIVE not in dict(parse_detect(det[1])):
                     res["lost"] = t
                     log_event(f"--- salvage: drive {DRIVE} gone at track {t}")
                     break
-    if not res["cancelled"] and not res["lost"] and not res["error"]:
+    if not res["cancelled"] and not res["lost"] and not res["error"] and not res["moved"]:
         recover_head()                      # bump, track 18, `I`: the DOS starts afresh
     got40 = any(c in _SALVAGE_KEEP for t in range(36, 41) for c in res["tracks"].get(t, []))
     blocks = total if got40 else sum(SECTORS_PER_TRACK[:35])
@@ -1462,6 +1493,11 @@ def describe_salvage(res):
         codes = res["tracks"][t]
         if all(c == 0x01 for c in codes):
             continue
+        if t == res.get("moved"):
+            n = sum(1 for c in codes if c not in _SALVAGE_KEEP)
+            lines.append(f"Track {t:2}: the disk was taken out or moved during this track; "
+                         f"{n} sector{'s' if n != 1 else ''} not read")
+            continue
         if not any(c in _SALVAGE_KEEP for c in codes):
             lines.append(f"Track {t:2}: nothing read ({_sector_problem(codes[0])})")
             continue
@@ -1475,6 +1511,9 @@ def describe_salvage(res):
         head = f"Cancelled after {len(res['tracks'])} tracks."
     elif res["lost"]:
         head = f"Drive {DRIVE} stopped answering at track {res['lost']}: switch it off and on again."
+    elif res.get("moved"):
+        head = (f"Stopped at track {res['moved']}: the disk was taken out or moved. What was read "
+                f"before that is kept.")
     else:
         head = ""
     summary = (head + " " if head else "") + f"Read {ok} of {want} sectors" + (
@@ -1544,6 +1583,12 @@ def describe_health(res):
                 "\"Erase and format first\"."), []
     if res["cancelled"]:
         verdict = f"Cancelled after {done} tracks: {bad} bad sectors so far."
+    elif res.get("moved"):
+        t, how = res["moved"]
+        verdict = (f"Stopped at track {t}: " + ("the disk was taken out (nothing read, and the drive "
+                   "couldn't read the directory track either)" if how == "out" else
+                   "another disk is in the drive") + f". Not a verdict on the disk; check it again. "
+                   f"{bad} bad sectors on the {done} tracks read.")
     elif res["lost"]:
         verdict = (f"Drive {DRIVE} stopped answering after track {res['lost']}: switch it off and "
                    f"on again. {bad} bad sectors on the {done} tracks read.")

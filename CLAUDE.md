@@ -24,6 +24,15 @@ The "UI layout" and "lockup" sections moved here on 2026-10-15 from Claude's per
   without a listing went unseen (2026-12-08). A failed Write image refreshes the pane, like a successful one. After `DISK_WATCH_FAILS` (3) failed reads in a row (adapter or drive
   gone) the watch pauses, the dot turns grey and the status says so; the next listing that reads resumes it
   (2026-12-04: the xum1541 went away with the app running and the poll logged a failure every second for 11 hours). Tested in `tests/test_disk_watch.py`.
+- **The disk taken out during a read (2026-12-08):** `d64copy`'s drive code sets `$1C` on every run (measured: one
+  untouched track read, warp or not), so the flag means nothing after it. Check health (and Test for reuse) uses
+  the disk ID instead: after a reset the DOS has `00 00` at `$12/$13`, and `d64copy`'s DOS read of track 18 puts
+  the disk's ID there. On tracks 1–35 (beyond, a leftover 40-track format can carry another ID): another ID →
+  "another disk"; `00 00` with nothing read on the track → "taken out"; either stops, and that track isn't counted.
+  Salvage runs no `d64copy` and no DOS: it clears `$1C` after its reset and stops when it's set after a track
+  (1541/1570); the closing `I` makes the DOS learn the ID again. Whole-disk `d64copy` (Read / Write image) has no
+  such check: one run, and both signals are overwritten. Tested in `tests/test_health.py` (`DiskMoved`) and
+  `test_salvage.py`; on the 1541, see HARDWARE-TESTS.md 2026-12-08.
 - **Knowing what's in the drive** (2026-12-03, after a night of mixed-up disk sides; Antti: "this is how floppies
   get lost"): Claude names disk sides by their content (`SALVTEST`, `BLANK`) and says each side's new name after
   anything destructive; before a drive step it makes sure it knows what's in the drive (asks in plain words when
