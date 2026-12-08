@@ -244,14 +244,13 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   learnt from the BAM at the next command because the reset sets WPSW; the app's disk-change poll cleared WPSW after
   its own resets, so the DOS never re-read the BAM. Fixed: the poll now ignores that flag instead. Seen fixed in
   the app (b974c65, 20:41): Write image, then the directory listed at once, no dialog.
+- **2026-12-08, 1541, the xum1541 unplugged with the app idle (e66a766):** three failed reads in 3 s, one "watch
+  paused" line, then nothing; the dot grey. Plugged back, Drive → Reset listed DISKNAME, dot green.
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
 Tick each with the date and version when seen; delete the line once it's in a dated entry above.
 
-- [ ] xum1541 unplugged with the app idle: within ~3 s the dot turns grey, the status says drive 8 stopped answering,
-      the log gets three failed reads and one "watch paused" line, then nothing; plugged back, Drive → Reset lists the
-      disk and the dot is green again
 - [ ] Write image with Pre-format: the window says "Formatting the disk in drive 8 with 35 (or 40) tracks…", and
       the after-format check stops the write when the disk doesn't list under the image's name (empty drive)
 - [ ] Rebuild with format: "Formatting with 35 tracks…", the after-format check passes on a normal disk
