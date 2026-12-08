@@ -254,10 +254,10 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   HANDTEST,01: erase 1–40 in 25 s, the new texts, healthy, 36–40 unformatted. The side is now HANDTEST, empty. Write
   image with Pre-format on an empty drive (lever open, e8869f6): `cbmforng` stopped after track 1 and still exited 0
   (6.9 s); the after-format check got 74, one head recovery, 74 again: "Not formatted", nothing written.
+  But HANDTEST put back brought no dialog: the reset's flag was ignored until a listing that never came. Fixed
+  (e5f66f8) and re-tested: refused write, the pane refreshed (plain 74, no head recovery), insertion → dialog → listed.
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
 Tick each with the date and version when seen; delete the line once it's in a dated entry above.
 
-- [ ] Empty drive, Write image with Pre-format (refused), then insert a disk: the disk-change dialog appears
-      (2026-12-08 at e8869f6 it didn't)
