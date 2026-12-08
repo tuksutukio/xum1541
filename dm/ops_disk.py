@@ -431,6 +431,20 @@ class DiskOps:
                         f.write(res["image"])
                 except OSError as e:
                     err = str(e)
+            # Per file (2026-12-09), only after a complete read: a cancelled run's unread
+            # tracks would make files look lost. The whole ones are saved next to the image.
+            files, saved, files_err = None, [], None
+            complete = not (res["cancelled"] or res["lost"] or res["error"] or res.get("moved"))
+            if complete and not err and os.path.exists(image_path):
+                files = salvage.salvage_files(res["image"])
+                if any(f["state"] == "whole" for f in files["files"]):
+                    folder, n = os.path.splitext(image_path)[0] + "-files", 2
+                    while os.path.exists(folder):
+                        folder, n = os.path.splitext(image_path)[0] + f"-files-{n}", n + 1
+                    try:
+                        saved = salvage.save_whole_files(files, res["image"], folder)
+                    except OSError as e:
+                        files_err = str(e)
 
             def done():
                 summary, lines = salvage.describe_salvage(res)
@@ -444,6 +458,14 @@ class DiskOps:
                     self.fs_pane._load(os.path.basename(image_path))
                 if raw_path:
                     _append(f"Raw reads of the sectors that didn't read cleanly: {raw_path}\n")
+                if files is not None:
+                    fsum, flines = salvage.describe_files(files)
+                    _append(f"\n{fsum}\n" + ("\n".join(flines) + "\n" if flines else ""))
+                    if saved:
+                        _append(f"\nSaved the {len(saved)} whole file{'s' if len(saved) != 1 else ''} "
+                                f"to: {os.path.dirname(saved[0])}\n")
+                    if files_err:
+                        _append(f"\nCouldn't save the whole files: {files_err}\n")
                 _append(f"\nTook {common.duration_text(time.monotonic() - started)}.\n")
                 prog.title("Salvage " + ("cancelled" if res["cancelled"] else "done"))
                 self._set_status(summary)

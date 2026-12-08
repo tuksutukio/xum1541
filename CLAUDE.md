@@ -192,7 +192,12 @@ platform → files); `drive/` our drive code's sources.
   in salv.s's own 0.7 s wait means a blank track, its other sectors skipped;
   several checksum-failed captures are voted per byte; their raw GCR goes to `SALVAGE_RAW_DIR` as JSON. Seen on the
   TROUBLE disk: a checksum-failed sector is right up to some byte and wrong from there on. Tested in
-  `tests/test_salvage.py` (an in-process stand-in for salv.s that builds GCR from an image).
+  `tests/test_salvage.py` (an in-process stand-in for salv.s that builds GCR from an image). **Per file
+  (2026-12-09, Antti: "per-file results are what's most often needed"):** after a complete run (not after a
+  Cancel or a pulled disk, whose unread tracks would look like losses), `salvage_files` follows the directory and
+  each chain through what was read: whole, doubtful (a block kept with a wrong checksum), partial (N of M blocks,
+  and where it broke) or lost; `save_whole_files` writes the whole PRG/SEQ/USR files to `<image>-files/` next to
+  the image, named as `cbmread` names them. Next: a track × sector map, shared with Check health (OPEN.md).
 - **Drive code only on a known ROM (`drive_rom_problem`, 2026-12-02, Antti):** before erase.s or salv.s is
   uploaded, the ROM bytes they jump into (`ROM_ENTRIES`: SYNC `$F556`, the job exit `$F969`) must match; they are
   the same in all six 1540/1541/1541-II/1570/1571 ROMs VICE ships. Anything else is refused, nothing run.

@@ -220,6 +220,118 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
     return res
 
 
+def salvage_files(image):
+    """Per-file result of a salvaged image (Antti, 2026-12-09: "per-file results are what's
+    most often needed"). Follows the directory from 18/1 and each file's chain through the
+    sectors Salvage read (error table: $01 read, $05 kept with a wrong checksum).
+    Returns {"directory": "ok" | "partial" | "unread", "files": [{"name" (PETSCII as
+    latin-1), "type", "blocks" (the directory's count), "chain" [(t, s)] as far as it read,
+    "state": "whole" | "doubtful" (every block there, some with a wrong checksum) |
+    "partial" | "lost", "note"}]}. DEL entries are left out (no data)."""
+    tracks = 40 if len(image) > 175531 else 35
+    nblocks = sum(d64.SECTORS_PER_TRACK[:tracks])
+    errs = image[nblocks * 256:]
+
+    def code(t, s):
+        return errs[d64._blk(t, s)] if errs else 1
+
+    def sector(t, s):
+        o = d64._blk(t, s) * 256
+        return image[o:o + 256]
+
+    def valid(t, s):
+        return 1 <= t <= tracks and 0 <= s < d64.SECTORS_PER_TRACK[t - 1]
+
+    out = {"directory": "ok", "files": []}
+    t, s, seen = 18, 1, set()
+    while t:
+        if not valid(t, s) or (t, s) in seen or code(t, s) not in _SALVAGE_KEEP:
+            out["directory"] = "partial" if seen else "unread"
+            break
+        seen.add((t, s))
+        blk = sector(t, s)
+        for i in range(8):
+            e = blk[32 * i:32 * i + 32]
+            kind = d64.FILE_TYPES.get(e[2] & 0x07, "?")
+            if e[2] == 0 or kind == "DEL":
+                continue
+            f = {"name": e[5:21].rstrip(b"\xa0").decode("latin-1"), "type": kind,
+                 "blocks": e[30] | (e[31] << 8), "chain": [], "state": "whole", "note": ""}
+            ct, cs, doubtful = e[3], e[4], 0
+            while ct:
+                if not valid(ct, cs) or (ct, cs) in f["chain"]:
+                    f["state"] = "partial" if f["chain"] else "lost"
+                    f["note"] = f"the chain goes wrong after block {len(f['chain'])}"
+                    break
+                c = code(ct, cs)
+                if c not in _SALVAGE_KEEP:
+                    f["state"] = "partial" if f["chain"] else "lost"
+                    f["note"] = (f"block {len(f['chain']) + 1} (track {ct} sector {cs}) didn't read: "
+                                 f"{health._sector_problem(c)}")
+                    break
+                doubtful += c == 0x05
+                f["chain"].append((ct, cs))
+                ct, cs = sector(ct, cs)[0], sector(ct, cs)[1]
+            else:
+                if doubtful:
+                    f["state"] = "doubtful"
+                    f["note"] = (f"{doubtful} block{'s' if doubtful != 1 else ''} kept with a wrong checksum: "
+                                 f"some bytes may be wrong")
+            out["files"].append(f)
+        t, s = blk[0], blk[1]
+    return out
+
+
+def file_data(image, chain):
+    """A file's bytes from its chain: 254 per block, the last block up to the index its link's
+    sector byte gives."""
+    out = bytearray()
+    for n, (t, s) in enumerate(chain):
+        o = d64._blk(t, s) * 256
+        blk = image[o:o + 256]
+        out += blk[2:] if n < len(chain) - 1 or blk[0] else blk[2:max(blk[1], 1) + 1]
+    return bytes(out)
+
+
+def describe_files(rep):
+    """(summary, [lines]) for salvage_files' result."""
+    if rep["directory"] == "unread":
+        return "The directory didn't read, so there's no file list.", []
+    states = ("whole", "doubtful", "partial", "lost")
+    count = {k: sum(1 for f in rep["files"] if f["state"] == k) for k in states}
+    summary = "Files: " + ", ".join(f"{count[k]} {k}" for k in states if count[k]) + "." \
+        if rep["files"] else "Files: none listed."
+    if rep["directory"] == "partial":
+        summary += " Part of the directory didn't read: files listed there are missing."
+    width = max((len(f["name"]) for f in rep["files"]), default=0)
+    lines = []
+    for f in rep["files"]:
+        got, n = len(f["chain"]), f["blocks"]
+        size = (f"{got} of " if f["state"] == "partial" else "") + f"{n} block{'s' if n != 1 else ''}"
+        lines.append(f"{f['state']:9} {f['name']:{width}}  {f['type']}  {size}" + (f": {f['note']}" if f["note"] else ""))
+    return summary, lines
+
+
+def save_whole_files(rep, image, folder):
+    """Write the whole files (PRG, SEQ, USR) into folder, named as cbmread names them
+    (lower case, the type as extension). Returns the paths written."""
+    os.makedirs(folder, exist_ok=True)
+    written = []
+    for f in rep["files"]:
+        if f["state"] != "whole" or f["type"] not in ("PRG", "SEQ", "USR"):
+            continue
+        base = re.sub(r'[/\\:*?"<>|]', '_', f["name"].lower()) or "unnamed"
+        path = os.path.join(folder, base + common.TYPE_EXT[f["type"]])
+        n = 2
+        while path in written or os.path.exists(path):
+            path = os.path.join(folder, f"{base}-{n}{common.TYPE_EXT[f['type']]}")
+            n += 1
+        with open(path, "wb") as g:
+            g.write(file_data(image, f["chain"]))
+        written.append(path)
+    return written
+
+
 def describe_salvage(res):
     """(summary, [per-track lines]) for salvage_disk's result."""
     if res.get("error"):

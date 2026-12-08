@@ -2,10 +2,12 @@
 sector's header by its sector and track bits only and reads the data block raw; the Mac
 decodes it. A damaged header (27) no longer hides its data, nothing goes through the DOS, a
 failed sector is retried, checksum-failed captures are kept (voted when there are several)."""
+import os
+import tempfile
 import threading
 import unittest
 
-from _common import ROM_STANDIN, d, make_d64
+from _common import ROM_STANDIN, _bytes, d, make_d64
 
 SPT = d.SECTORS_PER_TRACK
 
@@ -226,6 +228,50 @@ class Salvage(unittest.TestCase):
         self.assertTrue(res["cancelled"])
         self.assertEqual(list(res["tracks"]), [1, 2])
         self.assertTrue(d.describe_salvage(res)[0].startswith("Cancelled after 2 tracks. Read 42 of 683"))
+
+
+class Files(unittest.TestCase):
+    """The per-file report after a salvage (Antti, 2026-12-09)."""
+    DATA = bytes(range(256)) * 3                    # 768 bytes: 4 blocks
+
+    def image(self, errors):
+        return make_d64(name="WORK", errors=errors, files=[
+            {"name": "GAME", "sectors": [(1, 0), (1, 10), (2, 0), (2, 10)], "data": self.DATA},
+            {"name": "NOTES", "type": 0x81, "sectors": [(3, 0), (3, 10)]},
+            {"name": "LEVELS", "sectors": [(4, 0), (4, 10), (5, 0)]},
+            {"name": "INTRO", "sectors": [(6, 0)]},
+            {"name": "----", "type": 0x80, "sectors": []},          # a DEL separator
+        ])
+
+    def test_states(self):
+        img = self.image({(3, 10): 5, (4, 10): 3, (6, 0): 2})
+        rep = d.salvage_files(img)
+        got = {f["name"]: (f["state"], len(f["chain"])) for f in rep["files"]}
+        self.assertEqual(got, {"GAME": ("whole", 4), "NOTES": ("doubtful", 2),
+                               "LEVELS": ("partial", 1), "INTRO": ("lost", 0)})
+        summary, lines = d.describe_files(rep)
+        self.assertEqual(summary, "Files: 1 whole, 1 doubtful, 1 partial, 1 lost.")
+        self.assertIn("partial   LEVELS  PRG  1 of 3 blocks: block 2 (track 4 sector 10) didn't read", lines[2])
+        self.assertIn("1 block kept with a wrong checksum", lines[1])
+        self.assertIn("lost      INTRO   PRG  1 block: block 1", lines[3])
+
+    def test_the_whole_files_are_saved_byte_for_byte(self):
+        img = self.image({(4, 10): 3})
+        rep = d.salvage_files(img)
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = d.save_whole_files(rep, img, os.path.join(tmp, "out"))
+            self.assertEqual(sorted(os.path.basename(p) for p in paths), ["game.prg", "intro.prg", "notes.seq"])
+            self.assertEqual(_bytes(os.path.join(tmp, "out", "game.prg")), self.DATA)
+
+    def test_no_directory(self):
+        rep = d.salvage_files(self.image({(18, 1): 3}))
+        self.assertEqual(rep["directory"], "unread")
+        self.assertEqual(d.describe_files(rep)[0], "The directory didn't read, so there's no file list.")
+
+    def test_a_chain_into_nowhere(self):
+        img = make_d64(name="WORK", errors={}, files=[{"name": "X", "sectors": [(1, 0)], "link": (99, 0)}])
+        f = d.salvage_files(img)["files"][0]
+        self.assertEqual((f["state"], f["note"]), ("partial", "the chain goes wrong after block 1"))
 
 
 if __name__ == "__main__":
