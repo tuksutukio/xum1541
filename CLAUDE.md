@@ -79,8 +79,12 @@ Tested in `tests/test_version.py`.
 The code is in the `dm/` package, one module per area; `./diskmasher.py` only starts it (split from one 6,300-line
 file on 2026-12-08, moves only). Lowest first: `common` (prefs, paths, log, version) → `d64` (image analysis, no
 drive) → `cbm` (the drive layer: opencbm commands, resets, `DRIVE`, disk change, drive memory and jobs, Erase) →
-`health` → `salvage`, and `diredit` (Sort, FB-ify, Make first, Rename, Undo) → `tkutil` → `panes` → `gui` (the
-`DiskMasher` window, about 3,000 lines). **A module reaches another's names through the module** (`cbm.DRIVE`,
+`health` → `salvage`, and `diredit` (Sort, FB-ify, Make first, Rename, Undo) → `tkutil` → `panes` → the `ops_*`
+mixins → `gui`. `DiskMasher` (`gui`, ~950 lines: window, menus, status bar, disk watch, `_start_op`, the task and
+progress windows, Cancel) inherits the drive operations from mixin classes, one module per menu area: `ops_files`
+(Read/Write files, Scratch, Rename/Copy), `ops_image` (Read to image, Write image, Read disk to image), `ops_disk`
+(Format, Erase, Check health, Test for reuse, Salvage), `ops_dir` (Sort, FB-ify, Make first, Rename disk, Undo),
+`ops_rebuild`. Their methods use the window's state through `self` as before. **A module reaches another's names through the module** (`cbm.DRIVE`,
 `cbm._run_bounded(…)`), never `from dm.cbm import X`: a global rebound at run time (`DRIVE`, `RESET_COUNT`,
 `STALL_HOOK`) would otherwise be a stale copy, and a test's patch would miss the code. In the tests, `d` is a facade
 over all modules (`tests/_common.py`): reading finds the module that defines a name, setting sets it there.
@@ -88,7 +92,7 @@ over all modules (`tests/_common.py`): reading finds the module that defines a n
 platform → files); `drive/` our drive code's sources.
 
 - **Classes:** `FilesystemPane` (left: local navigation, image create/browse via `c1541`), `CbmDirPane` (right: parses
-  `cbmctrl dir` output), `DiskMasher` (the `tk.Tk` window; menus and every drive operation as a `_verb_noun` method).
+  `cbmctrl dir` output), `DiskMasher` (the `tk.Tk` window; menus, and every drive operation as a `_verb_noun` method from its mixin).
 - **Threading rule:** all opencbm/`c1541` calls run in `threading.Thread(daemon=True)`; UI updates go back to the Tk
   thread only via `self.after(0, …)`. Keep that pattern; Tk isn't thread-safe.
 - **Two progress UIs, one Cancel sequence.** Both return a `proc_store` (`[None]`, the running Popen in slot 0) and
