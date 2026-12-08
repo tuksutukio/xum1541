@@ -281,6 +281,9 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 - **2026-12-09, 1541, the raw error view (fbebfa4, seen on 7b51f4a):** DISKNAME taken out, the dialog's OK: "no
   readable disk", the dot yellow; a click on the status bar showed the raw `cbmctrl dir 8` 74 line, another click
   the status again. DISKNAME back in: listed, dot green, a click did nothing.
+- **2026-12-09, 1541 (stock ROM), Salvage after the speeder-ROM question was added (66a580c):** started with no
+  question and read; cancelled. The question itself not yet seen (needs a speeder ROM: OPEN.md). A flag read hung
+  5 s at 00:21:20 and recovered at once, about when Antti plugged in a USB drive (RetroStash); unconfirmed.
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
