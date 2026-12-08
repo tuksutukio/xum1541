@@ -19,7 +19,9 @@ The "UI layout" and "lockup" sections moved here on 2026-10-15 from Claude's per
   (`clear_disk_flag`); a flag set since the app's last `cbmctrl reset` (`RESET_COUNT`, counted in `_run_bounded`)
   is ignored until the next listing, since a reset makes the DOS report a change. Never cleared: the DOS forgets
   the disk ID at a reset and learns it from the BAM on its next command because of that flag; clearing it gave
-  `29 DISK ID MISMATCH` on every listing until a reinsert (2026-12-03). Tested in `tests/test_disk_watch.py`.
+  `29 DISK ID MISMATCH` on every listing until a reinsert (2026-12-03). After `DISK_WATCH_FAILS` (3) failed reads in a row (adapter or drive
+  gone) the watch pauses, the dot turns grey and the status says so; the next listing that reads resumes it
+  (2026-12-04: the xum1541 went away with the app running and the poll logged a failure every second for 11 hours). Tested in `tests/test_disk_watch.py`.
 - **Knowing what's in the drive** (2026-12-03, after a night of mixed-up disk sides; Antti: "this is how floppies
   get lost"): Claude names disk sides by their content (`SALVTEST`, `BLANK`) and says each side's new name after
   anything destructive; before a drive step it makes sure it knows what's in the drive (asks in plain words when

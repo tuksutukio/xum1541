@@ -36,6 +36,7 @@ class Watch(FakeTools, BusyApp):
         for name in ("_watch_result", "_watch_listed", "_watch_refresh", "_disk_change_dialog"):
             setattr(app, name, getattr(d.DiskMasher, name).__get__(app))
         app._watch_busy, app._watch_quiet, app._watch_resets = False, False, d.RESET_COUNT
+        app._watch_fails, app._watch_paused = 0, False
         self.dialogs = []
 
     def tearDown(self):
@@ -94,6 +95,7 @@ class AfterReset(FakeTools, BusyApp):
         for name in ("_watch_disk", "_watch_result", "_watch_listed"):
             setattr(app, name, getattr(d.DiskMasher, name).__get__(app))
         app._watch_busy, app._watch_quiet, app._watch_resets = False, False, d.RESET_COUNT
+        app._watch_fails, app._watch_paused = 0, False
         self.dialogs = []
         app._disk_change_dialog = lambda: self.dialogs.append(1)
 
@@ -121,6 +123,58 @@ class AfterReset(FakeTools, BusyApp):
         self.app._watch_disk()
         self.pump(lambda: not self.app._watch_busy)
         self.assertEqual(self.dialogs, [1])
+
+
+
+class AdapterGone(AfterReset):
+    """2026-12-04: the xum1541 went away with the app running; the poll logged a failure
+    every second for 11 hours. Now it pauses after DISK_WATCH_FAILS failures in a row."""
+    test_a_flag_set_after_a_reset_is_left_for_the_dos = None     # AfterReset's own test
+    def setUp(self):
+        AfterReset.setUp(self)
+        for name in ("_show_busy",):
+            setattr(self.app, name, lambda *a: None)
+        self.reads = 0
+        self._orig = d.read_disk_flags
+        def gone(drive=None):
+            self.reads += 1
+            return None
+        d.read_disk_flags = gone
+
+    def tearDown(self):
+        d.read_disk_flags = self._orig
+        AfterReset.tearDown(self)
+
+    def poll(self):
+        self.app._watch_disk()
+        self.pump(lambda: not self.app._watch_busy)
+        self.root.update()
+
+    def test_pauses_after_three_failures_and_resumes_after_a_listing(self):
+        self.scenario()
+        for _ in range(d.DISK_WATCH_FAILS + 3):
+            self.poll()
+        self.assertEqual(self.reads, d.DISK_WATCH_FAILS)
+        self.assertTrue(self.app._watch_paused)
+        self.assertFalse(self.app._have_drives)
+        self.assertIn("stopped answering", self.app._sv.get())
+        self.assertEqual(self.dialogs, [])
+        self.app._watch_listed("Error: no xum1541")          # still gone: stays paused
+        self.assertTrue(self.app._watch_paused)
+        self.app._watch_listed('0 "diskname        " 01 2a\n664 blocks free.\n')
+        self.assertFalse(self.app._watch_paused)
+        self.assertTrue(self.app._have_drives)
+        d.read_disk_flags = self._orig
+        self.poll()
+        self.assertEqual(self.dialogs, [])
+
+    def test_one_failure_doesnt_pause(self):
+        self.scenario()
+        self.poll()
+        d.read_disk_flags = self._orig
+        self.poll()
+        self.assertFalse(self.app._watch_paused)
+        self.assertEqual(self.app._watch_fails, 0)
 
 
 if __name__ == "__main__":

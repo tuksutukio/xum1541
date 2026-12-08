@@ -249,6 +249,9 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 
 Tick each with the date and version when seen; delete the line once it's in a dated entry above.
 
+- [ ] xum1541 unplugged with the app idle: within ~3 s the dot turns grey, the status says drive 8 stopped answering,
+      the log gets three failed reads and one "watch paused" line, then nothing; plugged back, Drive → Reset lists the
+      disk and the dot is green again
 - [ ] Write image with Pre-format: the window says "Formatting the disk in drive 8 with 35 (or 40) tracks…", and
       the after-format check stops the write when the disk doesn't list under the image's name (empty drive)
 - [ ] Rebuild with format: "Formatting with 35 tracks…", the after-format check passes on a normal disk

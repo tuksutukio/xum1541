@@ -726,6 +726,7 @@ def format_disk(name, disk_id, proc_store=None, cancel_event=None, tracks=35):
 # "auto-refresh after removal causes head-banging"); a dialog asks first. 1541 and 1570 only
 # for now: the 1571's own mode and other drives may keep these elsewhere (OPEN.md).
 DISK_WATCH_EVERY = 1000         # ms between polls (Antti, 2026-12-03: 1 s; the drive latches changes anyway)
+DISK_WATCH_FAILS = 3            # failed reads in a row before the watch pauses (drive or adapter gone)
 DISK_WATCH_MODELS = ("1540 or 1541", "1541", "1570")
 
 
@@ -3296,6 +3297,8 @@ class DiskMasher(tk.Tk):
         self._watch_busy = False
         self._watch_quiet = False       # a change was seen: quiet until the next listing
         self._watch_resets = RESET_COUNT    # resets sent up to the last listing
+        self._watch_fails = 0           # failed reads in a row
+        self._watch_paused = False      # the drive stopped answering: no polls until a listing
         self.after(DISK_WATCH_EVERY, self._watch_disk)
         self.geometry("1100x660+120+80")
         self.minsize(750, 420)
@@ -3584,7 +3587,7 @@ class DiskMasher(tk.Tk):
         self.after(DISK_WATCH_EVERY, self._watch_disk)
         model = getattr(self.cbm_pane, "models", {}).get(DRIVE, "")
         if (self._watch_busy or self._ops or self._refresh_pending or not self._have_drives
-                or model not in DISK_WATCH_MODELS):
+                or self._watch_paused or model not in DISK_WATCH_MODELS):
             return
         self._watch_busy = True
         drive = DRIVE
@@ -3592,11 +3595,12 @@ class DiskMasher(tk.Tk):
         resets = self._watch_resets
 
         def run():
-            flags = None
+            flags, failed = None, False
             try:
                 with self._bus_lock:
                     if not self._ops:
                         flags = read_disk_flags(drive)
+                        failed = flags is None
                         if flags and flags[0] and RESET_COUNT != resets:
                             # Set by our own reset, not a disk: ignored until the next listing,
                             # never cleared. The DOS forgets the disk ID at a reset (00 00) and
@@ -3605,11 +3609,23 @@ class DiskMasher(tk.Tk):
                             # until the disk was reinserted (2026-12-03, after Write image).
                             flags = None
             finally:
-                self.after(0, lambda: self._watch_result(drive, flags))
+                self.after(0, lambda: self._watch_result(drive, flags, failed))
         threading.Thread(target=run, daemon=True).start()
 
-    def _watch_result(self, drive, flags):
+    def _watch_result(self, drive, flags, failed=False):
         self._watch_busy = False
+        self._watch_fails = self._watch_fails + 1 if failed else 0
+        if self._watch_fails >= DISK_WATCH_FAILS and not self._ops:
+            # 2026-12-04: the xum1541 went away with the app running, and the poll logged
+            # "no xum1541 device found" for 11 hours (2,912 lines; the log rotated).
+            self._watch_paused = True
+            self._have_drives = False               # the dot turns grey
+            self._show_busy(False)
+            self.cbm_pane._hdr.set(f"{DRIVE}:  no answer")
+            log_event(f"--- drive {DRIVE} stopped answering: disk-change watch paused")
+            self._set_status(f"Drive {DRIVE} stopped answering (USB or power?). "
+                             "Drive → Reset when it's back.")
+            return
         if flags is None or drive != DRIVE or self._ops or self._watch_quiet or not flags[0]:
             return
         self._watch_quiet = True
@@ -3668,6 +3684,11 @@ class DiskMasher(tk.Tk):
         insertion: clear it (safe then, see clear_disk_flag)."""
         self._watch_quiet = False
         self._watch_resets = RESET_COUNT
+        if self._watch_paused and not raw.startswith("Error"):
+            self._watch_paused, self._watch_fails = False, 0       # the drive answers again
+            self._have_drives = True
+            if not self._ops:
+                self._show_busy(False)
         model = getattr(self.cbm_pane, "models", {}).get(DRIVE, "")
         if model in DISK_WATCH_MODELS and (raw.startswith("Error") or dir_drive_error(raw)) \
                 and raw not in (NO_DRIVE,) and not raw.startswith(f"Error: drive {DRIVE} doesn't answer"):
