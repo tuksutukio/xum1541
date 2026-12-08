@@ -21,161 +21,9 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 from tkinter import font as tkfont
-
-PREFS_FILE = os.path.expanduser("~/.config/diskmasher/prefs.ini")
-
-def _load_prefs():
-    cfg = configparser.ConfigParser()
-    cfg.read(PREFS_FILE)
-    return cfg
-
-def _save_prefs(cfg):
-    os.makedirs(os.path.dirname(PREFS_FILE), exist_ok=True)
-    with open(PREFS_FILE, "w") as f:
-        cfg.write(f)
+from dm import common
 
 DRIVE = "8"   # the drive all operations use; changed only by DiskMasher._select_drive
-START_DIR = os.path.expanduser("~")
-
-
-def start_dir(saved):
-    """The left pane's first folder: the one it showed last time (prefs [left] folder), or
-    if that's gone (per-project folders get wiped, Antti 2026-12-01) its nearest parent
-    that still exists, else the home folder."""
-    p = os.path.abspath(os.path.expanduser(saved)) if saved else ""
-    while p and not os.path.isdir(p):
-        parent = os.path.dirname(p)
-        p = "" if parent == p else parent
-    return p or START_DIR
-RELEVANT_EXTENSIONS = {".d64", ".d71", ".d81", ".prg", ".seq", ".usr", ".t64", ".tap", ".crt"}
-TYPE_EXT = {"PRG": ".prg", "SEQ": ".seq", "USR": ".usr", "REL": ".rel"}
-
-_HERE = os.path.dirname(os.path.abspath(__file__))
-def _find_c1541():
-    """Find c1541 from an installed VICE app bundle. Returns (path, env) or (None, {})."""
-    for vice_app in sorted(glob.glob("/Applications/VICE*"), reverse=True):
-        script = os.path.join(vice_app, "bin", "c1541")
-        if os.path.exists(script):
-            return script, {}
-    return None, {}
-_C1541, _C1541_ENV = _find_c1541()
-FB_PATHS = {     # also the order of the machine buttons, left to right; All stays last (Antti)
-    "C64":       [("FB", os.path.join(_HERE, "fb", "fb64"))],
-    "C128":      [("FB", os.path.join(_HERE, "fb", "fb128"))],
-    "C16/Plus4": [("FB", os.path.join(_HERE, "fb", "fb16"))],
-    "VIC-20": [
-        ("FB",      os.path.join(_HERE, "fb", "fb")),
-        ("FB20",    os.path.join(_HERE, "fb", "fb20")),
-        ("FB20-3K", os.path.join(_HERE, "fb", "fb20-3k")),
-        ("FB20-8K", os.path.join(_HERE, "fb", "fb20-8k")),
-        ("FB20-MC", os.path.join(_HERE, "fb", "fb20-mc")),
-    ],
-    "All": [
-        ("FB",      os.path.join(_HERE, "fb", "fb")),
-        ("FB16",    os.path.join(_HERE, "fb", "fb16")),
-        ("FB20",    os.path.join(_HERE, "fb", "fb20")),
-        ("FB20-3K", os.path.join(_HERE, "fb", "fb20-3k")),
-        ("FB20-8K", os.path.join(_HERE, "fb", "fb20-8k")),
-        ("FB20-MC", os.path.join(_HERE, "fb", "fb20-mc")),
-        ("FB64",    os.path.join(_HERE, "fb", "fb64")),
-        ("FB128",   os.path.join(_HERE, "fb", "fb128")),
-    ],
-}
-
-IMAGE_FORMATS = {
-    174848: ("35-track d64",            ".d64", False, False),  # label, ext, is_40track, is_d71
-    175531: ("35-track d64 +errorbytes",".d64", False, False),  # 174848 + 683 error bytes
-    196608: ("40-track d64",            ".d64", True,  False),
-    197376: ("40-track d64 +errorbytes",".d64", True,  False),  # 196608 + 768 error bytes
-    349696: ("d71 two-sided",           ".d71", False, True),
-    351062: ("d71 +errorbytes",         ".d71", False, True),   # 349696 + 1366 error bytes
-    819200: ("d81 (1581)",              ".d81", False, False),
-}
-
-# --- Drive command log ---
-# Every opencbm command goes into ~/Library/Logs/diskmasher.log with its duration, how it
-# ended and its last output lines, to catch intermittent faults (2026-11-25: a track-36
-# read that sometimes hung for 30 s and couldn't be reproduced from the command line).
-
-LOG_FILE  = os.path.expanduser("~/Library/Logs/diskmasher.log")
-_log_lock = threading.Lock()
-
-
-def log_event(text):
-    """Append one timestamped line; never raises. Rotates to .1 past 1 MB."""
-    try:
-        with _log_lock:
-            os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
-            if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 1_000_000:
-                os.replace(LOG_FILE, LOG_FILE + ".1")
-            with open(LOG_FILE, "a") as f:
-                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text.rstrip() + "\n")
-    except Exception:
-        pass
-
-
-# The last error a command reported, for the status bar's raw view (Antti, 2026-12-03: a
-# click on an error in the status bar shows what the drive, opencbm or the xum1541 said).
-LAST_RAW_ERROR = None       # {"time": monotonic, "text": "cbmctrl dir 8: 29, disk id mismatch,18,01"}
-_RAW_ERROR_LINE = re.compile(r"^\s*([2-7]\d), ?\w|\[Fatal\]|USB error|LIBUSB_ERROR|\berror\b", re.I)
-
-
-def raw_error_line(lines, outcome):
-    """The line of a command's output that tells what went wrong, or None: a DOS error
-    (codes 20–79), an opencbm [Fatal], a USB error; else the last line of a failed run."""
-    hits = [l for l in lines if _RAW_ERROR_LINE.search(l) and not l.lower().startswith("00,")]
-    if hits:
-        return hits[-1]
-    failed = not str(outcome).startswith("exit 0")
-    return (lines[-1] if lines else str(outcome)) if failed else None
-
-
-def log_cmd(cmd, started, outcome, output=""):
-    """Log a finished command: duration, outcome (exit code, 'HUNG', 'stopped'…), last lines."""
-    global LAST_RAW_ERROR
-    lines = [l.strip() for l in (output or "").replace("\r", "\n").splitlines() if l.strip()]
-    err = raw_error_line(lines, outcome)
-    if err:
-        name = " ".join(map(str, cmd[:3])) if cmd else "?"
-        LAST_RAW_ERROR = {"time": time.monotonic(), "text": f"{name}: {err}"}
-    tail  = " | ".join(lines[-3:])
-    log_event(f"{' '.join(map(str, cmd))}  [{time.monotonic() - started:.1f}s, {outcome}]"
-              + (f"  {tail}" if tail else ""))
-
-
-# --- Version (the scheme of ivt's ivt_version.py, Antti 2026-10-21; for Diskmasher 2026-12-01) ---
-
-VERSION = "0.1"     # major.minor by hand: the minor up for a new feature, 1.0 when Antti says so
-# What the running program is made of: a commit touching any of these changes the version.
-PROGRAM_FILES = ["diskmasher.py", "drive", "fb"]
-
-
-def _git(root, *args):
-    try:
-        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return r.stdout.strip() if r.returncode == 0 else None
-
-
-def program_version(root=_HERE, files=PROGRAM_FILES):
-    """{"version", "commit", "changes", "time", "text"}, e.g. text "0.1.29895123 (c9ebac1)":
-    VERSION, then the minutes since 1970 (UTC) at the last commit that changed the program
-    files (sortable; a commit of docs or tests leaves it alone; read from git at start, as a
-    commit can't hold its own id), then that commit's short id, with "+changes" when the
-    program files differ from it. Relies on main's history never being rewritten (no rebase
-    or force-push). Everything "unknown" outside a git checkout or without git."""
-    out = _git(root, "log", "-1", "--first-parent", "--format=%ct %h", "--", *files)
-    if not out:
-        return {"version": "unknown", "commit": "unknown", "changes": False, "time": None,
-                "text": "unknown"}
-    ct, commit = out.split()
-    changes = bool(_git(root, "status", "--porcelain", "--", *files))
-    version = f"{VERSION}.{int(ct) // 60}"
-    return {"version": version, "commit": commit, "changes": changes,
-            "time": time.strftime("%d.%m.%Y %H:%M", time.localtime(int(ct))),
-            "text": f"{version} ({commit}{'+changes' if changes else ''})"}
-
 
 # --- Disk image analysis (pure functions on image bytes; no drive access) ---
 
@@ -568,7 +416,7 @@ def stream_cmd(cmd, on_text, proc_store=None, cwd=None, stall_after=None):
                 elif stall_after and time.monotonic() - last > stall_after:
                     stalled = True
                     STALL_COUNT += 1
-                    log_event(f"--- stalled: no output for {stall_after} s from "
+                    common.log_event(f"--- stalled: no output for {stall_after} s from "
                               f"{' '.join(map(str, cmd))}; stopping it")
                     _on(f"\nNo progress for {stall_after} s: stopped.\n")
                     _stop_proc(proc)
@@ -576,7 +424,7 @@ def stream_cmd(cmd, on_text, proc_store=None, cwd=None, stall_after=None):
             except OSError:
                 break
         proc.wait()
-        log_cmd(cmd, started, "STALLED" if stalled else f"exit {proc.returncode}", "".join(tail))
+        common.log_cmd(cmd, started, "STALLED" if stalled else f"exit {proc.returncode}", "".join(tail))
         return STALLED if stalled else proc.returncode
     finally:
         if proc_store is not None:
@@ -599,7 +447,7 @@ def stream_retrying(cmd, on_text, proc_store=None, cancel_event=None, cwd=None,
         return rc
     msg = (f"{os.path.basename(str(cmd[0]))} made no progress for {STALL_AFTER} s and was "
            "stopped. Resetting the drive and trying again (attempt 2 of 2)…")
-    log_event(f"--- retry after a stall: {' '.join(map(str, cmd))}")
+    common.log_event(f"--- retry after a stall: {' '.join(map(str, cmd))}")
     on_text("\n" + msg + "\n")
     if STALL_HOOK:
         STALL_HOOK(msg)
@@ -657,7 +505,7 @@ def read_disk_to_file(path, tracks, on_progress=None, proc_store=None, cancel_ev
     copied, expected = blocks_copied(text, tracks)
     if stats is not None:
         stats.update(copied=copied, expected=expected)
-    if rc == 0 and size in IMAGE_FORMATS and copied is not None:
+    if rc == 0 and size in common.IMAGE_FORMATS and copied is not None:
         return None
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     return lines[-1] if lines else f"d64copy exit code {rc}"
@@ -826,7 +674,7 @@ def rebuild_image(src, out_path):
     writes a 1-block placeholder for the second, which is then pointed at the first's
     chain and freed in the BAM. Returns None or the reason it can't be done (nothing is
     written to out_path then)."""
-    if _C1541 is None:
+    if common._C1541 is None:
         return "VICE's c1541 wasn't found"
     try:
         info = analyze_image(src)
@@ -841,7 +689,7 @@ def rebuild_image(src, out_path):
         return "the disk has no files"
     with tempfile.TemporaryDirectory() as tmp:
         build = os.path.join(tmp, "rebuild.d64")
-        cmd = [_C1541, "-format", "rebuild,00", "d64", build, "-attach", build]
+        cmd = [common._C1541, "-format", "rebuild,00", "d64", build, "-attach", build]
         data, twin_of, first = [], {}, {}
         for i, (_, e) in enumerate(entries):
             key = (e[3], e[4], e[2] & 0x07, e[30] | e[31] << 8)
@@ -863,7 +711,7 @@ def rebuild_image(src, out_path):
                 fh.write(data[-1])
             cmd += ["-write", f, f"f{i:03d}"]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **_C1541_ENV},
+            r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **common._C1541_ENV},
                                timeout=120)
         except (OSError, subprocess.TimeoutExpired) as err:
             return f"c1541 failed: {err}"
@@ -918,7 +766,7 @@ def _probe_disk(proc_store=None, cancel_event=None, track18=True):
     res = {"error": None, "double_sided": False, "ext_bam": None, "disk_name": "",
            "t36_readable": False, "t36_partial": False, "t36_ok": 0,
            "t36_data": False, "t36_checked": False}
-    log_event(f"--- disk check on drive {DRIVE}")
+    common.log_event(f"--- disk check on drive {DRIVE}")
     reset_and_settle()
     if cancel_event is not None and cancel_event.is_set():
         res["error"] = "cancelled"
@@ -931,7 +779,7 @@ def _probe_disk(proc_store=None, cancel_event=None, track18=True):
                 res["error"] = "cancelled"
                 return res
             data = _read_bytes(p18) if os.path.exists(p18) else b""
-            if r is None or r[0] != 0 or len(data) not in IMAGE_FORMATS or \
+            if r is None or r[0] != 0 or len(data) not in common.IMAGE_FORMATS or \
                     not re.search(r'\d+ blocks copied', r[1]):
                 res["error"] = "could not read the directory track (18)"
                 return res
@@ -970,7 +818,7 @@ def _probe_disk(proc_store=None, cancel_event=None, track18=True):
                 b = data[_blk(36, s) * 256:_blk(36, s) * 256 + 256]
                 if any(b) and not (b[0] == 0x4B and not any(x != 1 for x in b[1:])):
                     res["t36_data"] = True
-    log_event(f"--- disk check result: {res}")
+    common.log_event(f"--- disk check result: {res}")
     return res
 
 
@@ -1077,7 +925,7 @@ def erase_tracks(tracks, on_progress=None, proc_store=None, cancel_event=None):
 
     A 1571 is put in 1541 mode first (U0>M0, drive-1571-users-guide-1985 p.13): the drive
     code relies on the 1541-mode ROM's job exit at $F969."""
-    log_event(f"--- erase tracks {tracks[0]}–{tracks[-1]} on drive {DRIVE}")
+    common.log_event(f"--- erase tracks {tracks[0]}–{tracks[-1]} on drive {DRIVE}")
     reset_and_settle()
     if cancel_event is not None and cancel_event.is_set():
         return False, "cancelled"
@@ -1134,7 +982,7 @@ def erase_tracks(tracks, on_progress=None, proc_store=None, cancel_event=None):
     # Park the head on track 18 and re-read the BAM (the drive's copy is stale). A plain
     # reset would leave the head on the last, now blank, track: 74 until a disk change.
     recover_head(bump=False)
-    log_event("--- erase done")
+    common.log_event("--- erase done")
     return True, "done"
 
 
@@ -1203,7 +1051,7 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
     none_read = lambda codes: not codes or not any(c == 1 for c in codes)
     total = sum(SECTORS_PER_TRACK[:40])
     data, errs = bytearray(total * 256), bytearray(total)
-    log_event(f"--- disk health check on drive {DRIVE}, tracks 1–{tracks}")
+    common.log_event(f"--- disk health check on drive {DRIVE}, tracks 1–{tracks}")
     order = list(range(1, tracks + 1))
     with tempfile.TemporaryDirectory() as tmp:
         while order:
@@ -1238,7 +1086,7 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
                 res["moved"] = (t, "out")
             if res["moved"]:
                 del res["tracks"][t]        # not this disk's result: no verdict, no track line
-                log_event(f"--- health check: {'another disk' if res['moved'][1] != 'out' else 'no disk'}"
+                common.log_event(f"--- health check: {'another disk' if res['moved'][1] != 'out' else 'no disk'}"
                           f" at track {t}, stopped")
                 break
             if on_track:
@@ -1249,14 +1097,14 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
             elif t == 18 and list(res["tracks"]) == [1, 18] and none_read(res["tracks"][1]) \
                     and none_read(codes):
                 res["empty"] = True
-                log_event(f"--- health check: nothing reads on tracks 1 and 18, stopped")
+                common.log_event(f"--- health check: nothing reads on tracks 1 and 18, stopped")
                 break
             if stalled:
                 reset_and_settle()
                 det = _run_bounded(["cbmctrl", "detect"], 10)
                 if not det or det[0] != 0 or DRIVE not in dict(parse_detect(det[1])):
                     res["lost"] = t
-                    log_event(f"--- health check: drive {DRIVE} gone after track {t}")
+                    common.log_event(f"--- health check: drive {DRIVE} gone after track {t}")
                     break
     if not res["cancelled"] and not res["lost"]:
         reset_and_settle()
@@ -1370,7 +1218,7 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
     total = sum(SECTORS_PER_TRACK[:40])
     data, errs = bytearray(total * 256), bytearray(total)
     cancelled = lambda: cancel_event is not None and cancel_event.is_set()
-    log_event(f"--- salvage read on drive {DRIVE}, tracks 1–40, drive code (salv.s)")
+    common.log_event(f"--- salvage read on drive {DRIVE}, tracks 1–40, drive code (salv.s)")
     reset_and_settle()
     det = _run_bounded(["cbmctrl", "detect"], 10)
     model = dict(parse_detect(det[1])).get(DRIVE, "") if det and det[0] == 0 else ""
@@ -1457,18 +1305,18 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
             errs[first:first + n] = bytes(codes)
             # One line per track for analysis (Antti, 2026-12-02): each attempt's result and
             # how long the job took (not counting the buffer download).
-            log_event(f"--- salvage track {t}: " + ", ".join(jobs))
+            common.log_event(f"--- salvage track {t}: " + ", ".join(jobs))
             if on_track:
                 on_track(t, codes)
             if watch and (_drive_mem_read(WPSW, 1, tmp, proc_store, cancel_event) or b"\0")[0]:
                 res["moved"] = t
-                log_event(f"--- salvage: the disk was taken out or moved during track {t}, stopped")
+                common.log_event(f"--- salvage: the disk was taken out or moved during track {t}, stopped")
                 break
             if silent:
                 det = _run_bounded(["cbmctrl", "detect"], 10)
                 if not det or det[0] != 0 or DRIVE not in dict(parse_detect(det[1])):
                     res["lost"] = t
-                    log_event(f"--- salvage: drive {DRIVE} gone at track {t}")
+                    common.log_event(f"--- salvage: drive {DRIVE} gone at track {t}")
                     break
     if not res["cancelled"] and not res["lost"] and not res["error"] and not res["moved"]:
         recover_head()                      # bump, track 18, `I`: the DOS starts afresh
@@ -1762,7 +1610,7 @@ def _save_dir_backup(bam, sectors, what, meta=None):
                    "note": f"original directory sectors before: {what}; Disk → Undo uses it",
                    **(meta or {}),
                    "sectors": {f"{t}/{s}": data.hex() for t, s, data in sectors}}, f, indent=1)
-    log_event(f"--- directory backup: {backup}")
+    common.log_event(f"--- directory backup: {backup}")
     return backup
 
 
@@ -1775,7 +1623,7 @@ def _mark_backup_unused(path):
         b["unused"] = "nothing was written (write protect)"
         with open(path, "w") as f:
             json.dump(b, f, indent=1)
-        log_event(f"--- directory backup not used: {path}")
+        common.log_event(f"--- directory backup not used: {path}")
     except (OSError, ValueError):
         pass
 
@@ -1811,7 +1659,7 @@ def rewrite_directory(listing, choose, what, on_step=None, proc_store=None, canc
     def cancelled():
         return cancel_event is not None and cancel_event.is_set()
 
-    log_event(f"--- {what} on drive {DRIVE}")
+    common.log_event(f"--- {what} on drive {DRIVE}")
     step("Preparing the drive…")
     reset_and_settle()
     if cancelled():
@@ -1875,7 +1723,7 @@ def rewrite_directory(listing, choose, what, on_step=None, proc_store=None, canc
                                f"saved in {backup}"), backup
     _run_bounded(["cbmctrl", "command", DRIVE, "I"], 10)
     drive_status()
-    log_event(f"--- done: {what}")
+    common.log_event(f"--- done: {what}")
     return True, None, backup
 
 
@@ -1942,7 +1790,7 @@ def rename_disk(new_name, expect, on_step=None, proc_store=None, cancel_event=No
     if problem:
         return False, problem[0].lower() + problem[1:].rstrip(".")
     raw = new_name.upper().encode("ascii")
-    log_event(f"--- rename disk on drive {DRIVE} to {new_name!r}")
+    common.log_event(f"--- rename disk on drive {DRIVE} to {new_name!r}")
     step("Preparing the drive…")
     reset_and_settle()
     if cancelled():
@@ -1982,7 +1830,7 @@ def rename_disk(new_name, expect, on_step=None, proc_store=None, cancel_event=No
                            f"The old BAM is saved in {backup}")
     _run_bounded(["cbmctrl", "command", DRIVE, "I"], 10)
     drive_status()
-    log_event("--- done: rename disk")
+    common.log_event("--- done: rename disk")
     return True, f'the disk is now called "{new_name.upper()}"'
 
 
@@ -2230,7 +2078,7 @@ def _stop_proc(proc, grace=3.0):
     gentle signal always gets its chance first."""
     if proc is None or proc.poll() is not None:
         return
-    log_event(f"stopping pid {proc.pid} ({' '.join(map(str, proc.args)) if isinstance(proc.args, list) else proc.args}) with SIGTERM")
+    common.log_event(f"stopping pid {proc.pid} ({' '.join(map(str, proc.args)) if isinstance(proc.args, list) else proc.args}) with SIGTERM")
     try:
         proc.terminate()
     except Exception:
@@ -2240,7 +2088,7 @@ def _stop_proc(proc, grace=3.0):
         if proc.poll() is not None:
             return
         time.sleep(0.1)
-    log_event(f"pid {proc.pid} ignored SIGTERM for {grace:.0f}s: SIGKILL")
+    common.log_event(f"pid {proc.pid} ignored SIGTERM for {grace:.0f}s: SIGKILL")
     try:
         proc.kill()
     except Exception:
@@ -2272,7 +2120,7 @@ def _run_bounded(cmd, timeout, proc_store=None, quiet=False):
     try:
         out, _ = proc.communicate(timeout=timeout)
         if not quiet or proc.returncode != 0:
-            log_cmd(cmd, started, f"exit {proc.returncode}", out)
+            common.log_cmd(cmd, started, f"exit {proc.returncode}", out)
         return proc.returncode, out
     except subprocess.TimeoutExpired:
         _stop_proc(proc)
@@ -2281,7 +2129,7 @@ def _run_bounded(cmd, timeout, proc_store=None, quiet=False):
             out = proc.communicate(timeout=2)[0] or ""
         except Exception:
             pass
-        log_cmd(cmd, started, f"HUNG past {timeout}s, stopped", out)
+        common.log_cmd(cmd, started, f"HUNG past {timeout}s, stopped", out)
         return None
     finally:
         if proc_store is not None:
@@ -2363,9 +2211,9 @@ def cbm_dir(drive=None):
     drive = drive or DRIVE
     out = _cbm_dir_once(drive)
     if out.startswith("74,") and drive == DRIVE and drive in _NO_DISK:
-        log_event(f"--- 74 on drive {drive} again: still no disk, no recovery this time")
+        common.log_event(f"--- 74 on drive {drive} again: still no disk, no recovery this time")
     elif out.startswith("74,") and drive == DRIVE:
-        log_event(f"--- 74 on drive {drive}: bump, seek track 18, initialise, read again")
+        common.log_event(f"--- 74 on drive {drive}: bump, seek track 18, initialise, read again")
         recover_head()
         out = _cbm_dir_once(drive)
         if out.startswith("74,"):
@@ -2580,7 +2428,7 @@ def _safe_filename(name):
 class FilesystemPane(ttk.Frame):
     def __init__(self, parent, **kw):
         super().__init__(parent, **kw)
-        self._path = start_dir(_load_prefs().get("left", "folder", fallback=""))
+        self._path = common.start_dir(common._load_prefs().get("left", "folder", fallback=""))
         self._saved_path = self._path
         self._entries = []
         self._build()
@@ -2597,7 +2445,7 @@ class FilesystemPane(ttk.Frame):
         file_menu = tk.Menu(file_btn, tearoff=False)
         file_menu.add_command(label="New directory…", command=self._mkdir)
         file_menu.add_command(label="New image…",     command=self._new_image,
-                              state="normal" if _C1541 else "disabled")
+                              state="normal" if common._C1541 else "disabled")
         file_menu.add_separator()
         file_menu.add_command(label="Move to Trash…", command=self._trash_selected)
         file_btn["menu"] = file_menu
@@ -2669,13 +2517,13 @@ class FilesystemPane(ttk.Frame):
         elif len(images) == 1:
             name, path = images[0]
             size = os.path.getsize(path)
-            fmt  = IMAGE_FORMATS.get(size)
+            fmt  = common.IMAGE_FORMATS.get(size)
             if fmt:
                 label, _, _, _ = fmt
                 kb = size // 1024
                 base_msg = f"1 image: {label}, {kb} kB"
                 self._sel_var.set(base_msg)
-                if _C1541:
+                if common._C1541:
                     self._query_image_blocks_free(path, base_msg)
             else:
                 self._sel_var.set(f"1 image: unknown format ({size:,} bytes)")
@@ -2691,7 +2539,7 @@ class FilesystemPane(ttk.Frame):
         self._img_query_path = path
         def _run():
             try:
-                r = subprocess.run([_C1541, "-attach", path, "-dir"],
+                r = subprocess.run([common._C1541, "-attach", path, "-dir"],
                                    capture_output=True, text=True, timeout=5)
                 m = re.search(r'(\d+)\s+blocks?\s+free', r.stdout, re.IGNORECASE)
                 if m:
@@ -2711,11 +2559,11 @@ class FilesystemPane(ttk.Frame):
             return
         self._saved_path = self._path
         try:
-            cfg = _load_prefs()
+            cfg = common._load_prefs()
             if "left" not in cfg:
                 cfg["left"] = {}
             cfg["left"]["folder"] = self._path
-            _save_prefs(cfg)
+            common._save_prefs(cfg)
         except Exception:
             pass
 
@@ -2737,7 +2585,7 @@ class FilesystemPane(ttk.Frame):
             return
         visible = [(e, e.is_dir()) for e in raw
                    if not e.name.startswith(".")
-                   and (e.is_dir() or os.path.splitext(e.name)[1].lower() in RELEVANT_EXTENSIONS)]
+                   and (e.is_dir() or os.path.splitext(e.name)[1].lower() in common.RELEVANT_EXTENSIONS)]
         col_w = max((len(e.name) + (1 if d else 0) for e, d in visible), default=20) + 2
         total_kb = 0
         for e, is_dir in visible:
@@ -2774,7 +2622,7 @@ class FilesystemPane(ttk.Frame):
         elif is_dir:
             self._path = path
             self._load()
-        elif _C1541 and os.path.splitext(name)[1].lower() in {".d64", ".d71", ".d81"}:
+        elif common._C1541 and os.path.splitext(name)[1].lower() in {".d64", ".d71", ".d81"}:
             self._open_image_view(path, name)
 
     def _open_image_view(self, path, name):
@@ -2803,7 +2651,7 @@ class FilesystemPane(ttk.Frame):
 
         def _run():
             try:
-                r = subprocess.run([_C1541, "-attach", path, "-dir"],
+                r = subprocess.run([common._C1541, "-attach", path, "-dir"],
                                    capture_output=True, text=True, timeout=10)
                 lines = [l for l in r.stdout.splitlines() if not _noise.match(l)]
                 output = "\n".join(lines).strip() or r.stderr.strip() or "(no output)"
@@ -2984,7 +2832,7 @@ class FilesystemPane(ttk.Frame):
         btn_frame.grid(row=3, column=0, columnspan=2, pady=(4, 10))
 
         def _do():
-            if not _C1541:
+            if not common._C1541:
                 messagebox.showerror("c1541 not found",
                     "VICE is not installed. Install VICE to create disk images.")
                 return
@@ -3000,7 +2848,7 @@ class FilesystemPane(ttk.Frame):
             dlg.destroy()
 
             r = subprocess.run(
-                [_C1541, "-format", f"{diskname.lower()},{disk_id}", fmt, out_path],
+                [common._C1541, "-format", f"{diskname.lower()},{disk_id}", fmt, out_path],
                 capture_output=True, text=True)
             if r.returncode != 0:
                 messagebox.showerror("Create failed", r.stderr.strip() or r.stdout.strip())
@@ -3342,8 +3190,8 @@ class DiskMasher(tk.Tk):
         # Every dialog opens centered on the main window (Antti, 2026-12-01: they opened at
         # different places). One rule for all, nothing remembered per kind.
         self.bind_class("Toplevel", "<Map>", self._center_dialog, add="+")
-        self.version = program_version()
-        log_event(f"--- Diskmasher {self.version['text']} started")
+        self.version = common.program_version()
+        common.log_event(f"--- Diskmasher {self.version['text']} started")
         self._build_menubar()
         # One drive operation at a time: _start_op counts running operations; while any
         # runs, the drive menus and Write are disabled and a refresh waits for the end.
@@ -3371,7 +3219,7 @@ class DiskMasher(tk.Tk):
         self._build_toolbar()
         self._build_panes()
         self._build_statusbar()
-        if _C1541 is None:
+        if common._C1541 is None:
             def _on_detect_done():
                 self.cbm_pane.refresh()
                 self._set_status("VICE/c1541 not found — disk image features unavailable.")
@@ -3380,7 +3228,7 @@ class DiskMasher(tk.Tk):
             self._detect_drives(on_done=self.cbm_pane.refresh)
         self._restore_prefs()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-        if not _load_prefs().getboolean("startup", "hide_warning", fallback=False):
+        if not common._load_prefs().getboolean("startup", "hide_warning", fallback=False):
             self.after(300, self._show_startup_warning)
 
     STARTUP_PARAGRAPHS = (
@@ -3437,7 +3285,7 @@ class DiskMasher(tk.Tk):
             lines.append(f"Program last changed {v['time']}" +
                          (", with uncommitted changes on top" if v["changes"] else ""))
         lines.append(f"Python {sys.version.split()[0]}, Tk {self.tk.call('info', 'patchlevel')}")
-        lines.append(f"Running from {_HERE}")
+        lines.append(f"Running from {common._HERE}")
         return "\n".join(lines)
 
     def _show_about(self):
@@ -3477,11 +3325,11 @@ class DiskMasher(tk.Tk):
 
         def ok(_event=None):
             if hide.get():
-                cfg = _load_prefs()
+                cfg = common._load_prefs()
                 if "startup" not in cfg:
                     cfg["startup"] = {}
                 cfg["startup"]["hide_warning"] = "yes"
-                _save_prefs(cfg)
+                common._save_prefs(cfg)
             dlg.destroy()
         ttk.Button(row, text="OK", command=ok, default="active").pack(side="right")
         dlg.bind("<Return>", ok)
@@ -3489,7 +3337,7 @@ class DiskMasher(tk.Tk):
 
     def _restore_prefs(self):
         global DRIVE
-        cfg = _load_prefs()
+        cfg = common._load_prefs()
         unit = cfg.get("drive", "unit", fallback="").strip()
         if unit.isdigit() and 4 <= int(unit) <= 30:
             DRIVE = unit
@@ -3509,7 +3357,7 @@ class DiskMasher(tk.Tk):
                     pass
 
     def _on_close(self):
-        cfg = _load_prefs()
+        cfg = common._load_prefs()
         if "window" not in cfg:
             cfg["window"] = {}
         if "panes" not in cfg:
@@ -3519,7 +3367,7 @@ class DiskMasher(tk.Tk):
             cfg["panes"]["sash"] = str(self._paned.sashpos(0))
         except Exception:
             pass
-        _save_prefs(cfg)
+        common._save_prefs(cfg)
         self.destroy()
 
     def _build_toolbar(self):
@@ -3567,13 +3415,13 @@ class DiskMasher(tk.Tk):
         self.cbm_pane.bind("<<MakeFirstRequest>>",   self._when_free(self._make_first))
 
     def _update_read_to_image_state(self):
-        if not _C1541:
+        if not common._C1541:
             return
         left_files = self.fs_pane.selected_files()
         image_exts = {".d64", ".d71", ".d81"}
         enabled = (len(left_files) == 1
                    and os.path.splitext(left_files[0][0])[1].lower() in image_exts
-                   and os.path.getsize(left_files[0][1]) in IMAGE_FORMATS)
+                   and os.path.getsize(left_files[0][1]) in common.IMAGE_FORMATS)
         self.cbm_pane._read_menu.entryconfigure(2, state="normal" if enabled else "disabled")
 
     def _build_statusbar(self):
@@ -3696,7 +3544,7 @@ class DiskMasher(tk.Tk):
             self._have_drives = False               # the dot turns grey
             self._show_busy(False)
             self.cbm_pane._hdr.set(f"{DRIVE}:  no answer")
-            log_event(f"--- drive {DRIVE} stopped answering: disk-change watch paused")
+            common.log_event(f"--- drive {DRIVE} stopped answering: disk-change watch paused")
             self._set_status(f"Drive {DRIVE} stopped answering (USB or power?). "
                              "Drive → Reset when it's back.")
             return
@@ -3704,7 +3552,7 @@ class DiskMasher(tk.Tk):
             return
         self._watch_quiet = True
         self.cbm_pane._hdr.set(f"{DRIVE}:  disk changed")
-        log_event(f"--- disk change seen on drive {DRIVE}")
+        common.log_event(f"--- disk change seen on drive {DRIVE}")
         self._disk_change_dialog()
 
     def _disk_change_dialog(self):
@@ -3792,7 +3640,7 @@ class DiskMasher(tk.Tk):
         if self._busy_blink:
             self.after_cancel(self._busy_blink)
             self._busy_blink = None
-        err = LAST_RAW_ERROR and LAST_RAW_ERROR["time"] >= getattr(self, "_op_started", 0)
+        err = common.LAST_RAW_ERROR and common.LAST_RAW_ERROR["time"] >= getattr(self, "_op_started", 0)
         self._busy_dot.itemconfigure(self._busy_oval, state="normal",
                                      fill=self.BUSY_RED if busy else
                                      self.NO_DRIVE_GREY if not self._have_drives else
@@ -3839,7 +3687,7 @@ class DiskMasher(tk.Tk):
             self._raw_showing = False
             self._sv.set(self._status_text)
             return
-        err = LAST_RAW_ERROR
+        err = common.LAST_RAW_ERROR
         if err and err["time"] >= getattr(self, "_op_started", 0):
             self._raw_showing = True
             self._sv.set(err["text"])
@@ -3989,7 +3837,7 @@ class DiskMasher(tk.Tk):
         it finishes. Then: SIGTERM → up to 3 s → SIGKILL, `cbmctrl reset`, a settle pause,
         and a `cbmctrl detect` probe that tells three outcomes apart."""
         cancel_event.set()
-        log_event("--- Cancel pressed")
+        common.log_event("--- Cancel pressed")
         self._set_status("Cancelling — stopping transfer…")
 
         def _run():
@@ -4042,7 +3890,7 @@ class DiskMasher(tk.Tk):
     def _reset_bus(self):
         """Drive → Reset: put the bus and every drive back to idle (stops a drive that keeps
         spinning, clears a stuck state), then detect and refresh."""
-        log_event("--- Drive → Reset")
+        common.log_event("--- Drive → Reset")
         self._set_status("Resetting the bus…")
         self._start_op("Resetting", lambda: self._reset_and_check("Reset"))
 
@@ -4101,9 +3949,9 @@ class DiskMasher(tk.Tk):
         self.cbm_pane._drive_btn.configure(text=f"Drive {DRIVE}")
         self.cbm_pane.disk_name = ""
         self.cbm_pane._hdr.set(f"{DRIVE}:  (not refreshed)")
-        cfg = _load_prefs()
+        cfg = common._load_prefs()
         cfg["drive"] = {"unit": DRIVE}
-        _save_prefs(cfg)
+        common._save_prefs(cfg)
         if refresh:
             self._set_status(f"Using drive {DRIVE}.")
             self.cbm_pane.refresh()
@@ -4342,7 +4190,7 @@ class DiskMasher(tk.Tk):
         self._set_status(f"{'Copying' if copy else 'Renaming'} {what}…")
 
         def run():
-            log_event(f"--- {verb} {what} on drive {DRIVE}")
+            common.log_event(f"--- {verb} {what} on drive {DRIVE}")
             r = _run_bounded(["cbmctrl", "command", DRIVE, cmd], 10)
             # The drive answers once it's done; a copy of a long file takes a while.
             code, st = drive_status(timeout=600 if copy else 60) if r and r[0] == 0 \
@@ -4471,7 +4319,7 @@ class DiskMasher(tk.Tk):
         image_exts = {".d64", ".d71", ".d81"}
         images = [(n, p) for n, p in left_files
                   if os.path.splitext(n)[1].lower() in image_exts
-                  and os.path.getsize(p) in IMAGE_FORMATS]
+                  and os.path.getsize(p) in common.IMAGE_FORMATS]
         if len(images) != 1:
             messagebox.showinfo("Read to image",
                 "Select exactly one recognised disk image in the left pane.")
@@ -4494,7 +4342,7 @@ class DiskMasher(tk.Tk):
 
         # Pre-flight: enough blocks free? (c1541 on a local file is fast)
         try:
-            _r = subprocess.run([_C1541, "-attach", img_path, "-dir"],
+            _r = subprocess.run([common._C1541, "-attach", img_path, "-dir"],
                                 capture_output=True, text=True, timeout=5)
             _m = re.search(r'(\d+)\s+blocks?\s+free', _r.stdout, re.IGNORECASE)
             img_free = int(_m.group(1)) if _m else None
@@ -4538,7 +4386,7 @@ class DiskMasher(tk.Tk):
 
                     tc = type_char(ftype) or "p"
                     r2 = subprocess.run(
-                        [_C1541, "-attach", img_path,
+                        [common._C1541, "-attach", img_path,
                          "-write", local_file, f"{name},{tc}"],
                         capture_output=True, text=True, timeout=30)
                     if r2.returncode != 0:
@@ -4629,7 +4477,7 @@ class DiskMasher(tk.Tk):
 
     def _write_image_to_cbm(self, path):
         size     = os.path.getsize(path)
-        fmt_info = IMAGE_FORMATS.get(size)
+        fmt_info = common.IMAGE_FORMATS.get(size)
         if not fmt_info:
             messagebox.showerror("Unknown format",
                 f"File size {size:,} bytes doesn't match any known disk image format.")
@@ -4949,7 +4797,7 @@ class DiskMasher(tk.Tk):
                 after_d64copy(cancel_event)
                 text = "".join(out)
                 size = os.path.getsize(part) if os.path.exists(part) else 0
-                ok = (rc == 0 and size in IMAGE_FORMATS and not cancel_event.is_set()
+                ok = (rc == 0 and size in common.IMAGE_FORMATS and not cancel_event.is_set()
                       and re.search(r'\d+ blocks copied', text))
                 report, kept = [], None
                 if ok:
@@ -5487,7 +5335,7 @@ class DiskMasher(tk.Tk):
                                   f, indent=1)
                 except OSError as e:
                     raw_path = None
-                    log_event(f"--- salvage: couldn't save the raw captures: {e}")
+                    common.log_event(f"--- salvage: couldn't save the raw captures: {e}")
             if any(c in _SALVAGE_KEEP for codes in res["tracks"].values() for c in codes):
                 try:
                     with open(image_path, "wb") as f:
@@ -5850,7 +5698,7 @@ class DiskMasher(tk.Tk):
         plat_frame = ttk.LabelFrame(dlg, text="Platform", padding=(8, 4))
         plat_frame.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=4)
         plat_radios = []
-        for plat in FB_PATHS:
+        for plat in common.FB_PATHS:
             rb = ttk.Radiobutton(plat_frame, text=plat, variable=plat_var, value=plat,
                                  command=lambda: _update())
             rb.pack(side="left", padx=8)
@@ -5882,7 +5730,7 @@ class DiskMasher(tk.Tk):
                     f"Other types:    {len(entries) - n_prg}  (then A–Z)")
             verdict, ok = "", True
             if fb_var.get():
-                need, avail, there = self._fb_fit(FB_PATHS[plat_var.get()])
+                need, avail, there = self._fb_fit(common.FB_PATHS[plat_var.get()])
                 text += f"\nFB needs:       {need} blocks"
                 if there:
                     text += f"  (replaces {', '.join(cbm_display(n) for n in there)})"
@@ -5894,7 +5742,7 @@ class DiskMasher(tk.Tk):
         _update()
 
         def _do_sort():
-            fb_files = FB_PATHS[plat_var.get()] if fb_var.get() else []
+            fb_files = common.FB_PATHS[plat_var.get()] if fb_var.get() else []
             image = get_image()
             if n_del and not messagebox.askokcancel("Sort disk",
                     f"This disk has {n_del} DEL entr{'y' if n_del == 1 else 'ies'}. They are "
@@ -6216,7 +6064,7 @@ class DiskMasher(tk.Tk):
 
         plat_frame = ttk.LabelFrame(dlg, text="Platform", padding=(8, 4))
         plat_frame.grid(row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(10, 4))
-        for plat in FB_PATHS:
+        for plat in common.FB_PATHS:
             ttk.Radiobutton(plat_frame, text=plat, variable=plat_var, value=plat,
                             command=lambda: _update_info()).pack(side="left", padx=8)
 
@@ -6238,7 +6086,7 @@ class DiskMasher(tk.Tk):
         ttk.Button(btn_frame, text="Cancel", command=dlg.destroy).pack(side="left", padx=8)
 
         def _update_info():
-            fb_files = FB_PATHS[plat_var.get()]
+            fb_files = common.FB_PATHS[plat_var.get()]
             need, avail, there = self._fb_fit(fb_files)
             entries = self.cbm_pane._entries
             if avail is None:
@@ -6260,7 +6108,7 @@ class DiskMasher(tk.Tk):
                 proceed_btn.configure(state="disabled")
 
         def _do_fbify():
-            fb_files = FB_PATHS[plat_var.get()]
+            fb_files = common.FB_PATHS[plat_var.get()]
             entries  = self.cbm_pane._entries[:]
             image = get_image()
             dlg.destroy()

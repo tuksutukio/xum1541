@@ -12,7 +12,46 @@ sys.dont_write_bytecode = True
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-import diskmasher as d  # noqa: E402
+import diskmasher as _launcher  # noqa: E402
+
+
+class _Modules:
+    """`d` in the tests: every name of diskmasher.py and the dm/ package in one place (the
+    package split, 2026-12-08). Reading finds the module that defines a name; setting one
+    (d.DRIVE = "9", d._run_bounded = fake) sets it in every module that has it, which is
+    the one that defines it: the code reaches other modules' names through the module
+    (cbm.DRIVE), never through a copy."""
+    _mods = None
+
+    def _all(self):
+        if _Modules._mods is None:
+            import importlib
+            import pkgutil
+            import dm
+            _Modules._mods = [importlib.import_module(f"dm.{m.name}")
+                              for m in pkgutil.iter_modules(dm.__path__)] + [_launcher]
+        return _Modules._mods
+
+    def __getattr__(self, name):
+        for m in self._all():
+            if name in vars(m) and not isinstance(vars(m)[name], type(sys)):
+                return vars(m)[name]
+        for m in self._all():
+            if name in vars(m):
+                return vars(m)[name]
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        if name == "_mods":
+            raise AttributeError(name)
+        owners = [m for m in self._all() if name in vars(m)]
+        if not owners:
+            raise AttributeError(f"no module defines {name}")
+        for m in owners:
+            setattr(m, name, value)
+
+
+d = _Modules()
 
 
 def _bytes(path):

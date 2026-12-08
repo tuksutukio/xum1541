@@ -11,7 +11,8 @@ class MachineOrder(unittest.TestCase):
 
     def test_c64_preselected(self):
         import inspect
-        src = inspect.getsource(d)
+        import sys
+        src = inspect.getsource(sys.modules[d.DiskMasher.__module__])
         self.assertEqual(src.count('plat_var = tk.StringVar(value="C64")'), 2)
 
 
