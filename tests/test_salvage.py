@@ -99,12 +99,15 @@ class SalvDrive:
 
 
 class Salvage(unittest.TestCase):
-    def run_on(self, errors, flaky=None, cancel_after=None, foreign_rom=False, moved_at=None):
+    def run_on(self, errors, flaky=None, cancel_after=None, foreign_rom=False, moved_at=None,
+               speeder=False, confirm_rom=None):
         raw = {(t, s): payload(t, s) for t in range(1, 36) for s in range(SPT[t - 1])}
         img = make_d64(name="WORK", raw=raw)
         drv = SalvDrive(img, errors, flaky)
         if foreign_rom:
             drv.mem[0xF969] ^= 0xFF
+        if speeder:                     # the entry points kept, the job loop changed
+            drv.mem[0xF300] ^= 0xFF
         saved = (d._drive_mem_write, d._drive_job, d._drive_mem_read, d.reset_and_settle, d.recover_head,
                  d._run_bounded, d.drive_status)
         d._drive_mem_write, d._drive_job, d._drive_mem_read = drv.write, drv.job, drv.read
@@ -120,7 +123,7 @@ class Salvage(unittest.TestCase):
                     ev.set()
                 if moved_at == t:
                     drv.mem[d.WPSW] = 1         # the drive latched a sensor change
-            res = d.salvage_disk(on_track, cancel_event=ev)
+            res = d.salvage_disk(on_track, cancel_event=ev, confirm_rom=confirm_rom)
         finally:
             (d._drive_mem_write, d._drive_job, d._drive_mem_read, d.reset_and_settle, d.recover_head,
              d._run_bounded, d.drive_status) = saved
@@ -185,6 +188,28 @@ class Salvage(unittest.TestCase):
         self.assertEqual(res["image"][174848 + d._blk(3, 3)], 5)
         o = d._blk(3, 3) * 256
         self.assertEqual(res["image"][o:o + 100], img[o:o + 100])
+
+    def test_a_speeder_rom_asks_first(self):
+        # 2026-12-09 (Antti): a ROM that keeps our entry points but isn't stock around them.
+        asked = []
+        _, res, seen, jobs = self.run_on({}, speeder=True, confirm_rom=lambda: asked.append(1) or False)
+        self.assertEqual(asked, [1])
+        self.assertIn("ROM is modified", res["error"])
+        self.assertEqual((seen, [j for j in jobs if j[0] == 0xE0]), ([], []))
+        _, res, seen, _ = self.run_on({}, speeder=True, confirm_rom=lambda: True)
+        self.assertIsNone(res["error"])
+        self.assertEqual(len(seen), 40)
+
+    def test_a_stock_rom_asks_nothing(self):
+        asked = []
+        _, res, _, _ = self.run_on({}, confirm_rom=lambda: asked.append(1) or True)
+        self.assertEqual(asked, [])
+        self.assertIsNone(res["error"])
+
+    def test_without_a_confirm_a_speeder_rom_runs_as_before(self):
+        _, res, seen, _ = self.run_on({}, speeder=True)
+        self.assertIsNone(res["error"])
+        self.assertEqual(len(seen), 40)
 
     def test_disk_taken_out(self):
         # 2026-12-08: the reset at the start set the flag; it's cleared, so a set flag after

@@ -509,6 +509,28 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
             if isinstance(w, tk.Toplevel) and getattr(w, "_stale", False):
                 w.destroy()
 
+    def _ask_rom(self, what, cancel_event):
+        """A confirm for drive_rom_problem, called from a worker: on a drive ROM that isn't a
+        stock Commodore one (a speeder such as JiffyDOS) ask before our drive code runs
+        (Antti, 2026-12-09). Default No; a Cancel meanwhile counts as No."""
+        def confirm():
+            text = (f"Drive {cbm.DRIVE}'s ROM isn't a stock Commodore one: the code our drive "
+                    f"routine works with is changed, as in speeder ROMs such as JiffyDOS. {what} "
+                    f"hasn't been tested with it.\n\nGo on anyway?")
+            answer, asked = [False], threading.Event()
+
+            def _ask():
+                try:
+                    answer[0] = messagebox.askyesno("Modified drive ROM", text, icon="warning", default="no")
+                finally:
+                    asked.set()
+            self.after(0, _ask)
+            while not asked.wait(0.2):
+                if cancel_event.is_set():
+                    return False
+            return answer[0]
+        return confirm
+
     def _set_status(self, msg):
         """Any new status replaces the raw error view at once. A text too wide for the status
         bar is cut to its first clause (status_gist): the full text belongs in the dialog or

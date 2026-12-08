@@ -196,6 +196,13 @@ platform → files); `drive/` our drive code's sources.
 - **Drive code only on a known ROM (`drive_rom_problem`, 2026-12-02, Antti):** before erase.s or salv.s is
   uploaded, the ROM bytes they jump into (`ROM_ENTRIES`: SYNC `$F556`, the job exit `$F969`) must match; they are
   the same in all six 1540/1541/1541-II/1570/1571 ROMs VICE ships. Anything else is refused, nothing run.
+  **Speeder ROMs ask first (2026-12-09, Antti's choice of three: strict, permissive, ask):** JiffyDOS, DolphinDOS,
+  SpeedDOS, DD2 and TurboAccess keep those entry bytes but change the code around them (job loop, job exit/END,
+  stepper, by 1–69 bytes). `drive_rom_stock` hashes those three regions against every stock variant
+  (`STOCK_ROM_REGIONS`, from Antti's ROM collection and VICE); when it isn't stock, Erase, Test for reuse and
+  Salvage ask (`_ask_rom`, default No) before running anything; stock ROMs see no question. Checked against the
+  collection: all 17 Commodore ROMs pass, all 24 speeder ROMs ask, TurboTrans 3.x is refused. Untested on a real
+  speeder ROM. Tested in `tests/test_tools.py` (Erase) and `test_salvage.py`.
 - **Disk health check (`check_disk_health`, Disk → Check health…, 2026-11-30):** one `d64copy -s T -e T -r 0 -E
   always` per track (`read_track_raw`), a reset before each and a 30 s watchdog; after a hang a reset and a detect,
   stopping if the drive is gone. Never a whole-disk read for this: on a damaged disk it hung and left a 1541 dead

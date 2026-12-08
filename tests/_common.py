@@ -72,6 +72,13 @@ d.PREFS_FILE = os.path.join(_LOG_DIR, "prefs.ini")       # never the real ~/.con
 # where the ROM would be.
 ROM_STANDIN = {0xF556: bytes([0xEA]) * 24, 0xF969: bytes([0xEA]) * 16}
 d.ROM_ENTRIES = {a: (len(b), __import__("hashlib").sha256(b).hexdigest()) for a, b in ROM_STANDIN.items()}
+# The fakes' drive memory holds zeros around those stand-ins: count that as a stock ROM, so
+# only the tests that build a modified one meet the speeder-ROM question.
+_standin_mem = bytearray(0x10000)
+for _a, _b in ROM_STANDIN.items():
+    _standin_mem[_a:_a + len(_b)] = _b
+STOCK_STANDIN = {r: __import__("hashlib").sha256(_standin_mem[r[0]:r[1]]).hexdigest()[:8] for r in d.STOCK_ROM_REGIONS}
+d.STOCK_ROM_REGIONS = {r: known | {STOCK_STANDIN[r]} for r, known in d.STOCK_ROM_REGIONS.items()}
 
 
 # --- .d64 builder ---

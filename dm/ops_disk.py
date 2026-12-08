@@ -226,7 +226,7 @@ class DiskOps:
             ok, msg = cbm.erase_tracks(
                 tracks, lambda t, f: set_msg(f"Erasing track {t}…", f,
                                              f"Tracks {tracks[0]}–{tracks[-1]}"),
-                proc_store, cancel_event)
+                proc_store, cancel_event, self._ask_rom("Erase", cancel_event))
             check = None
             if ok and not cancel_event.is_set():
                 set_msg("Checking the result…", None, "")
@@ -410,7 +410,8 @@ class DiskOps:
 
         def run():
             say("Reading every sector with drive-side code…\n")
-            res = salvage.salvage_disk(track_line, proc_store, cancel_event)
+            res = salvage.salvage_disk(track_line, proc_store, cancel_event,
+                                       confirm_rom=self._ask_rom("Salvage", cancel_event))
             err, raw_path = None, None
             if res["raw"]:
                 try:
@@ -482,7 +483,8 @@ class DiskOps:
             prep = None
             if header:
                 say("Erasing all 40 tracks, including any old format beyond track 35…\n")
-                ok, msg = cbm.erase_tracks(list(range(1, 41)), None, proc_store, cancel_event)
+                ok, msg = cbm.erase_tracks(list(range(1, 41)), None, proc_store, cancel_event,
+                                           self._ask_rom("Test for reuse", cancel_event))
                 if not ok:
                     prep = f"Erase failed: {msg}"
                 elif not cancel_event.is_set():

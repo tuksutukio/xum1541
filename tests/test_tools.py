@@ -130,6 +130,22 @@ class Erase(FakeTools):
         self.assertEqual(self.jobs(), [])
         self.assertFalse(any(c.startswith("cbmctrl upload 8 0x500") for c in self.calls()))
 
+    def test_a_speeder_rom_asks_first(self):
+        # 2026-12-09 (Antti): a modified ROM around our code: ask; No runs nothing.
+        self.scenario(rom="speeder")
+        asked = []
+        ok, msg = d.erase_tracks(list(range(1, 41)), confirm_rom=lambda: asked.append(1) or False)
+        self.assertEqual((ok, asked), (False, [1]))
+        self.assertIn("ROM is modified", msg)
+        self.assertFalse(any(c.startswith("cbmctrl upload 8 0x500") for c in self.calls()))
+        ok, _ = d.erase_tracks([36], confirm_rom=lambda: True)
+        self.assertTrue(ok)
+
+    def test_a_stock_rom_asks_nothing(self):
+        asked = []
+        self.assertTrue(d.erase_tracks([36], confirm_rom=lambda: asked.append(1) or True)[0])
+        self.assertEqual(asked, [])
+
     def test_write_protected_stops_at_once(self):
         self.scenario(write_protected=True)
         ok, msg = d.erase_tracks(list(range(1, 41)))

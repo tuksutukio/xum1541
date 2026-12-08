@@ -377,9 +377,39 @@ ROM_ENTRIES = {0xF556: (24, "29244185145e0a94f462f045c92d368f9265b3dc0831549d210
                0xF969: (16, "0d17a01dee9c18ccf0675f8a95661593dab9988cd945d88480ac437ec2477fd2")}
 
 
-def drive_rom_problem(tmp, proc_store=None, cancel_event=None):
+# Stock Commodore drive ROMs over the code our drive routines run through: the job loop, the
+# job exit and END, the head stepper. Per region the first 8 hex digits of its SHA-256, one per
+# variant: 1540, 1541 (901229-01, -02, -03, -05, -06AA), 1541-II, 1541C, 1570, 1571, 1571CR. From
+# Antti's ROM collection (2026-12-02) and VICE's six drive ROMs (2026-12-09). Checked against
+# the whole collection on 2026-12-09: 17 Commodore ROMs stock; all 24 speeder ROMs (JiffyDOS,
+# DolphinDOS, SpeedDOS, DD2, TurboAccess) keep ROM_ENTRIES but change these by 1–69 bytes, so
+# they ask; TurboTrans 3.x fails ROM_ENTRIES and is refused.
+STOCK_ROM_REGIONS = {
+    (0xF2B0, 0xF3B1): {"3fd047f9", "b687c214", "6a01138d"},                          # job loop
+    (0xF969, 0xFA3B): {"61079ff2", "d6a0d629", "242a67e0", "e37e3dbe", "0a7efd7b"},  # job exit, END
+    (0xFA3B, 0xFAC7): {"88d45230"},                                                  # stepper
+}
+
+
+def drive_rom_stock(tmp, proc_store=None, cancel_event=None):
+    """True when the drive's ROM is a stock Commodore one around our drive code
+    (STOCK_ROM_REGIONS), False when it's modified, None when it didn't answer. About 600
+    bytes read with M-R."""
+    for (a, e), known in STOCK_ROM_REGIONS.items():
+        got = _drive_mem_read(a, e - a, tmp, proc_store, cancel_event)
+        if got is None:
+            return None
+        if hashlib.sha256(got).hexdigest()[:8] not in known:
+            return False
+    return True
+
+
+def drive_rom_problem(tmp, proc_store=None, cancel_event=None, confirm=None):
     """None when the drive's ROM holds what our drive code relies on (ROM_ENTRIES), else why
-    not. A few dozen bytes read with M-R, a fraction of a second."""
+    not. A few dozen bytes read with M-R, a fraction of a second.
+    confirm: when given and the ROM passes but isn't stock (a speeder ROM, drive_rom_stock),
+    it's called (no arguments, from this thread) and the code runs only if it returns True
+    (Antti, 2026-12-09: ask, and let the user go on). Without it, as before: no question."""
     for addr, (count, digest) in ROM_ENTRIES.items():
         got = _drive_mem_read(addr, count, tmp, proc_store, cancel_event)
         if got is None:
@@ -387,6 +417,15 @@ def drive_rom_problem(tmp, proc_store=None, cancel_event=None):
         if hashlib.sha256(got).hexdigest() != digest:
             return (f"drive {DRIVE}'s ROM differs from the 1541/1571 ROMs our drive code was written "
                     f"for (at ${addr:04X}); nothing was run in the drive")
+    if confirm is not None:
+        stock = drive_rom_stock(tmp, proc_store, cancel_event)
+        if stock is None:
+            return f"drive {DRIVE} didn't answer a ROM read"
+        if not stock:
+            common.log_event(f"--- drive {DRIVE}: modified ROM (not a stock Commodore one around our drive code)")
+            if not confirm():
+                return f"not started: drive {DRIVE}'s ROM is modified (a speeder ROM?)"
+            common.log_event(f"--- drive {DRIVE}: modified ROM, went on")
     return None
 
 
@@ -459,13 +498,14 @@ def recover_head(bump=True):
     return drive_status()[1]
 
 
-def erase_tracks(tracks, on_progress=None, proc_store=None, cancel_event=None):
+def erase_tracks(tracks, on_progress=None, proc_store=None, cancel_event=None, confirm_rom=None):
     """Erase the given tracks (1–40) by writing sync-free bytes over each one, so the drive
     reads them as never formatted. Bumps the head first, so the controller knows where it
     is whatever is (or isn't) on the disk. Returns (ok, message).
 
     A 1571 is put in 1541 mode first (U0>M0, drive-1571-users-guide-1985 p.13): the drive
-    code relies on the 1541-mode ROM's job exit at $F969."""
+    code relies on the 1541-mode ROM's job exit at $F969. confirm_rom: drive_rom_problem's
+    confirm (a question before running on a speeder ROM)."""
     common.log_event(f"--- erase tracks {tracks[0]}–{tracks[-1]} on drive {DRIVE}")
     reset_and_settle()
     if cancel_event is not None and cancel_event.is_set():
@@ -482,7 +522,7 @@ def erase_tracks(tracks, on_progress=None, proc_store=None, cancel_event=None):
     with tempfile.TemporaryDirectory() as tmp:
         if cancel_event is not None and cancel_event.is_set():
             return False, "cancelled"
-        rom = drive_rom_problem(tmp, proc_store, cancel_event)
+        rom = drive_rom_problem(tmp, proc_store, cancel_event, confirm_rom)
         if rom:
             return False, rom
         if not _drive_mem_write(_BUF2, ERASE_CODE, tmp, proc_store, cancel_event) or \

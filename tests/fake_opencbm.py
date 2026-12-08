@@ -71,6 +71,9 @@ def _mem():
         if _scenario().get("rom") != "other":
             m[0xF556:0xF56E] = bytes([0xEA]) * 24
             m[0xF969:0xF979] = bytes([0xEA]) * 16
+        # scenario["rom"] = "speeder": the entry points kept, the job loop changed (2026-12-09).
+        if _scenario().get("rom") == "speeder":
+            m[0xF300] = 0xFF
         return m
     return bytearray(_bytes(p))
 

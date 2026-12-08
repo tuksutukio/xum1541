@@ -91,7 +91,7 @@ def _vote(blocks):
     return bytes(out)
 
 
-def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range(1, 41)):
+def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range(1, 41), confirm_rom=None):
     """Last-resort read (Read → Salvage image…, 2026-12-02): every sector's data block read
     raw by our drive code (drive/salv.s, SALV_CODE) and decoded here. The drive finds a
     header by its sector and track only, so a header with a bad checksum or another disk ID
@@ -124,7 +124,7 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
         cbm.drive_status()                                                # exits through $F969
     with tempfile.TemporaryDirectory() as tmp:
         if not res["error"]:
-            res["error"] = cbm.drive_rom_problem(tmp, proc_store, cancel_event)
+            res["error"] = cbm.drive_rom_problem(tmp, proc_store, cancel_event, confirm_rom)
         if not res["error"] and (
                 not cbm._drive_mem_write(cbm._BUF2, SALV_CODE, tmp, proc_store, cancel_event)
                 or cbm._drive_mem_read(cbm._BUF2, len(SALV_CODE), tmp, proc_store, cancel_event) != SALV_CODE):
