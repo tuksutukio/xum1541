@@ -2,7 +2,7 @@
 
 Version 0.4.99.104 — installed via Homebrew at `/opt/homebrew/bin/`
 
-Also available: `cc1541` 4.2 mac binary at `cc1541_bin-4.2/cc1541_mac`
+Also available: the `cc1541` 4.2 Mac binary (`cc1541_mac`, from its release archive; not on `PATH`)
 
 ---
 
@@ -313,7 +313,7 @@ Supported device types: `ZOOMFLOPPY` (default), `USBKEY`, `BUMBLEB`, `OLIMEX`, `
 
 ## cc1541 4.2 — d64/d71/d81 image manipulation (Mac binary)
 
-Path: `cc1541_bin-4.2/cc1541_mac`
+Path: wherever its release archive was unpacked (`cc1541_bin-4.2/cc1541_mac`)
 
 **Image-only tool — does not talk to physical drives.**
 

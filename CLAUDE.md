@@ -263,4 +263,7 @@ to disk (`FB_PATHS` maps platform → files).
 
 ## Open items
 
+`OPEN.md` is local to the maintainer's machine and not in git (since 2026-12-08); references to it in
+the code and docs point there. The public backlog is README.md "Planned and to-do".
+
 @OPEN.md
