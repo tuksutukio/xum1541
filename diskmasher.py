@@ -23,520 +23,7 @@ from tkinter import ttk, messagebox, simpledialog
 from tkinter import font as tkfont
 from dm import common
 from dm import d64
-
-DRIVE = "8"   # the drive all operations use; changed only by DiskMasher._select_drive
-
-def reset_and_settle():
-    """`cbmctrl reset` + 2 s for the drive to re-initialise. Run before every d64copy:
-    right after a cbmread/cbmwrite, d64copy can stall (tested 2026-11-25 on a 1571: a
-    track-36 read hung every time, and a full 40-track read stalled at track 31 and left
-    the drive unresponsive until a power cycle). A reset first fixed it. Also re-arms
-    cbm_dir's 74 recovery (_NO_DISK): what follows may leave the head on a blank track."""
-    _run_bounded(["cbmctrl", "reset"], 5)
-    _NO_DISK.clear()
-    time.sleep(2)
-
-
-def after_d64copy(cancel_event=None):
-    """reset_and_settle() after every d64copy, unless the run was cancelled (then the cancel
-    sequence owns the bus and resets it itself). d64copy's fast-transfer code can leave a
-    1571 at 2 MHz under its 1541-mode DOS (VIA 1 $1801 bit 5, PA5, the 1/2 MHz select, stays
-    set: drive-1571-service-manual-1986 p.6 memory map and p.32 schematic); the DOS then
-    reads fine but every file write fails with 74,DRIVE NOT READY,18,00 (controller job
-    result $0F) until a reset. Seen twice on drive 8, 2026-11-25; a reset fixed it both times."""
-    if cancel_event is None or not cancel_event.is_set():
-        reset_and_settle()
-
-
-STALL_AFTER = 45        # seconds without any output from a tool: it has stalled
-STALLED = -900          # stream_cmd's return code when it stopped a silent tool
-STALL_COUNT = 0         # stalls seen this session (the app reports them per operation)
-STALL_HOOK = None       # set by the app: called (from a worker thread) with a retry message
-
-
-def stream_cmd(cmd, on_text, proc_store=None, cwd=None, stall_after=None):
-    """Run cmd under a pty (opencbm tools buffer their progress output on a pipe) and call
-    on_text(chunk) from this thread as output arrives. Returns the exit code, or STALLED
-    when the tool printed nothing for STALL_AFTER seconds and was stopped (_stop_proc:
-    SIGTERM first). Normal gaps are a few seconds; two full d64copy reads stalled outright
-    on 2026-11-26. A slow tool that still prints is left alone.
-    Call from a worker thread; proc_store[0] holds the process while it runs."""
-    import select as _select
-    global STALL_COUNT
-    stall_after = STALL_AFTER if stall_after is None else stall_after
-    started, tail = time.monotonic(), []
-    def _on(t):
-        tail.append(t)
-        del tail[:-20]
-        on_text(t)
-    master_fd, slave_fd = pty.openpty()
-    try:
-        proc = subprocess.Popen(cmd, stdout=slave_fd, stderr=slave_fd,
-                                stdin=subprocess.DEVNULL, close_fds=True, cwd=cwd)
-    finally:
-        os.close(slave_fd)
-    if proc_store is not None:
-        proc_store[0] = proc
-    stalled, last = False, time.monotonic()
-    try:
-        while True:
-            try:
-                r, _, _ = _select.select([master_fd], [], [], 1.0)
-                if r:
-                    chunk = os.read(master_fd, 4096)
-                    if not chunk:
-                        break
-                    last = time.monotonic()
-                    _on(chunk.decode("utf-8", errors="replace")
-                        .replace("\r\n", "\n").replace("\r", "\n"))
-                elif proc.poll() is not None:
-                    break
-                elif stall_after and time.monotonic() - last > stall_after:
-                    stalled = True
-                    STALL_COUNT += 1
-                    common.log_event(f"--- stalled: no output for {stall_after} s from "
-                              f"{' '.join(map(str, cmd))}; stopping it")
-                    _on(f"\nNo progress for {stall_after} s: stopped.\n")
-                    _stop_proc(proc)
-                    break
-            except OSError:
-                break
-        proc.wait()
-        common.log_cmd(cmd, started, "STALLED" if stalled else f"exit {proc.returncode}", "".join(tail))
-        return STALLED if stalled else proc.returncode
-    finally:
-        if proc_store is not None:
-            proc_store[0] = None
-        try:
-            os.close(master_fd)
-        except OSError:
-            pass
-
-
-def stream_retrying(cmd, on_text, proc_store=None, cancel_event=None, cwd=None,
-                    before_retry=None):
-    """stream_cmd, and once more after a reset if it stalled (not after a Cancel). For
-    commands that are safe to repeat: full reads, image writes, formats, file reads
-    (before_retry deletes a half-read file). Never for cbmwrite (a half-written file on
-    the disk). Every retry is visible (Antti, 2026-11-26): in the tool's output stream
-    (progress windows), through STALL_HOOK (the status bar), and in the log."""
-    rc = stream_cmd(cmd, on_text, proc_store, cwd)
-    if rc != STALLED or (cancel_event is not None and cancel_event.is_set()):
-        return rc
-    msg = (f"{os.path.basename(str(cmd[0]))} made no progress for {STALL_AFTER} s and was "
-           "stopped. Resetting the drive and trying again (attempt 2 of 2)…")
-    common.log_event(f"--- retry after a stall: {' '.join(map(str, cmd))}")
-    on_text("\n" + msg + "\n")
-    if STALL_HOOK:
-        STALL_HOOK(msg)
-    reset_and_settle()
-    if cancel_event is not None and cancel_event.is_set():
-        return rc
-    if before_retry:
-        before_retry()
-    rc = stream_cmd(cmd, on_text, proc_store, cwd)
-    if rc == STALLED:
-        on_text("\nIt stalled again: giving up.\n")
-    return rc
-
-
-_D64COPY_PROGRESS = re.compile(r'(\d+):\s*\S*\s+(\d+)%\s+(\d+)/(\d+)')
-
-
-def blocks_copied(text, tracks):
-    """(copied, expected) from d64copy's 'N blocks copied.'; copied None if absent.
-    Fewer than expected means sectors d64copy gave up on ('giving up...', still exit 0);
-    they are marked in the image's error table."""
-    m = None
-    for m in re.finditer(r'(\d+) blocks copied', text or ""):
-        pass
-    return (int(m.group(1)) if m else None), sum(d64.SECTORS_PER_TRACK[:tracks])
-
-
-def read_disk_to_file(path, tracks, on_progress=None, proc_store=None, cancel_event=None,
-                      stats=None):
-    """Read the whole disk with d64copy (35 or 40 tracks) into `path`.
-    on_progress(track, fraction) is called from this thread. Returns None when the read is
-    complete, else an error string. d64copy creates the file at full size before reading,
-    so completeness is judged from its output ('N blocks copied.') and exit code.
-    If `stats` is a dict, it gets 'copied' and 'expected' block counts."""
-    cmd = ["d64copy"] + (["--end-track", "40"] if tracks == 40 else []) + [DRIVE, path]
-    out = []
-    def _text(t):
-        out.append(t)
-        if on_progress:
-            m = None
-            for m in _D64COPY_PROGRESS.finditer(t):
-                pass
-            if m:
-                on_progress(int(m.group(1)), int(m.group(3)) / max(1, int(m.group(4))))
-    reset_and_settle()
-    if cancel_event is not None and cancel_event.is_set():
-        return "cancelled"      # nothing registered in proc_store yet: don't start d64copy
-    try:
-        rc = stream_retrying(cmd, _text, proc_store, cancel_event)
-    except OSError as e:
-        return str(e)
-    after_d64copy(cancel_event)
-    text = "".join(out)
-    size = os.path.getsize(path) if os.path.exists(path) else 0
-    copied, expected = blocks_copied(text, tracks)
-    if stats is not None:
-        stats.update(copied=copied, expected=expected)
-    if rc == 0 and size in common.IMAGE_FORMATS and copied is not None:
-        return None
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
-    return lines[-1] if lines else f"d64copy exit code {rc}"
-
-
-def write_image_to_disk(path, on_progress=None, proc_store=None, cancel_event=None):
-    """Write a 35-track .d64 to the disk in DRIVE with d64copy, with progress like
-    read_disk_to_file. Returns None when all 683 blocks were written, else an error string
-    (d64copy exits 0 even after a [Fatal], so its output decides)."""
-    out = []
-
-    def _text(t):
-        out.append(t)
-        if on_progress:
-            m = None
-            for m in _D64COPY_PROGRESS.finditer(t):
-                pass
-            if m:
-                on_progress(int(m.group(1)), int(m.group(3)) / max(1, int(m.group(4))))
-    reset_and_settle()
-    if cancel_event is not None and cancel_event.is_set():
-        return "cancelled"
-    try:
-        rc = stream_retrying(["d64copy", path, DRIVE], _text, proc_store, cancel_event)
-    except OSError as e:
-        return str(e)
-    after_d64copy(cancel_event)
-    text = "".join(out)
-    copied, expected = blocks_copied(text, 35)
-    if rc == 0 and "[Fatal]" not in text and copied == expected:
-        return None
-    if copied is not None and copied != expected:
-        return f"only {copied} of {expected} blocks were written"
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
-    return lines[-1] if lines else f"d64copy exit code {rc}"
-
-
-def format_disk(name, disk_id, proc_store=None, cancel_event=None, tracks=35):
-    """cbmforng with this name and ID, as Write image's pre-format does; tracks=40 adds -x
-    (40 tracks, SpeedDOS-style extended BAM). Returns None or an error string."""
-    reset_and_settle()
-    if cancel_event is not None and cancel_event.is_set():
-        return "cancelled"
-    out = []
-    try:
-        rc = stream_retrying(["cbmforng"] + (["-x"] if tracks == 40 else []) +
-                             ["-r", "2", DRIVE, f"{name},{disk_id}"], out.append,
-                             proc_store, cancel_event)
-    except OSError as e:
-        return str(e)
-    text = "".join(out)
-    if rc == 0 and "[Fatal]" not in text:
-        return format_check(name)
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
-    return lines[-1] if lines else f"cbmforng exit code {rc}"
-
-
-# --- Disk change detection (2026-12-03) ---
-# The 1541 DOS latches every change of the write-protect sensor in WPSW ($1C), keeps the
-# sensor's last state in LWPT ($1E, bit 4) and clears $1C when it reads the BAM (ROM END
-# routine $F99C; c64-inside-commodore-dos p.219, p.281). Measured on Antti's 1541
-# (HARDWARE-TESTS.md 2026-12-03): every insertion and every removal flips the sensor at least
-# once, write-protected disks included; an empty drive and a seated write-enabled disk both
-# read 1; the lever isn't sensed, and in from out can't be told by the sensor. So no
-# automatic read: an empty drive makes the DOS retry with head movement (Antti, 2026-12-03:
-# "auto-refresh after removal causes head-banging"); a dialog asks first. 1541 and 1570 only
-# for now: the 1571's own mode and other drives may keep these elsewhere (OPEN.md).
-DISK_WATCH_EVERY = 1000         # ms between polls (Antti, 2026-12-03: 1 s; the drive latches changes anyway)
-DISK_WATCH_FAILS = 3            # failed reads in a row before the watch pauses (drive or adapter gone)
-DISK_WATCH_MODELS = ("1540 or 1541", "1541", "1570")
-WPSW = 0x1C                     # the 1541 DOS's disk-change flag
-DISK_ID = 0x12                  # the disk ID the DOS learnt from the BAM (00 00 after a reset)
-
-
-def read_disk_flags(drive=None):
-    """(WPSW, LWPT) from the drive, or None. One quiet M-R of 3 bytes, no motor."""
-    drive = drive or DRIVE
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "flags.bin")
-        r = _run_bounded(["cbmctrl", "download", drive, "0x1c", "3", path], 5, quiet=True)
-        if r is None or r[0] != 0 or not os.path.exists(path):
-            return None
-        b = d64._read_bytes(path)
-    return (b[0], b[2] & 0x10) if len(b) == 3 else None
-
-
-def clear_disk_flag(drive=None):
-    """WPSW back to 0 after a refresh that found no readable disk: the DOS couldn't read a
-    BAM, so it didn't, and the flag would stay 1, hiding the next insertion. Safe then: with
-    no readable disk there's no BAM the DOS should re-read, and the next insertion sets it
-    again. One byte written to drive RAM."""
-    drive = drive or DRIVE
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "zero.bin")
-        with open(path, "wb") as f:
-            f.write(b"\x00")
-        _run_bounded(["cbmctrl", "upload", drive, "0x1c", path], 5, quiet=True)
-
-
-def format_check(name):
-    """None when the disk lists under `name` after a format, else what to say. cbmforng's
-    exit code isn't enough: on an empty drive it exited 0, printed `00, OK,00,00` and
-    claimed a format (2026-12-02, 1541). A reset first, so the DOS reads the new BAM."""
-    reset_and_settle()
-    raw = cbm_dir(DRIVE)
-    got = None if raw.startswith("Error") or dir_drive_error(raw) else parse_cbm_dir(raw)[0]
-    if got is not None and got.strip().lower() == name.strip().lower():
-        return None
-    return (f"the formatter reported success, but drive {DRIVE} " +
-            (f'lists the disk as "{cbm_display(got)}"' if got else "shows no readable disk") +
-            " afterwards. Is there a write-enabled disk in the drive, with the lever closed?")
-
-
-def probe_disk(proc_store=None, cancel_event=None, track18=True):
-    """The disk check (_probe_disk), then a reset: it runs d64copy (see after_d64copy)."""
-    res = _probe_disk(proc_store, cancel_event, track18)
-    after_d64copy(cancel_event)
-    return res
-
-
-def _probe_disk(proc_store=None, cancel_event=None, track18=True):
-    """Quick read-only look at the disk in the drive (about 3 s per track on a 1571).
-
-    Reads track 18 (BAM: name, double-sided flag, extended BAM) and track 36 (is the disk
-    formatted beyond 35 tracks, and does that area hold data?). Returns a dict with error,
-    double_sided, ext_bam, disk_name, t36_checked (False if the track-36 read timed out),
-    t36_ok (sectors of 17 that read OK), t36_readable (all 17 OK: formatted and sound),
-    t36_partial (some but not all: formatted once, now damaged; seen 2026-11-25 on a
-    decayed 40-track disk, 8 of 17 OK, the rest checksum errors), t36_data. On a never-formatted track 36
-    d64copy gives up quickly (whole check about 7 s on a 1571, 2026-11-25); the 30 s
-    watchdog is only a safety net."""
-    res = {"error": None, "double_sided": False, "ext_bam": None, "disk_name": "",
-           "t36_readable": False, "t36_partial": False, "t36_ok": 0,
-           "t36_data": False, "t36_checked": False}
-    common.log_event(f"--- disk check on drive {DRIVE}")
-    reset_and_settle()
-    if cancel_event is not None and cancel_event.is_set():
-        res["error"] = "cancelled"
-        return res
-    with tempfile.TemporaryDirectory() as tmp:
-        if track18:
-            p18 = os.path.join(tmp, "t18.d64")
-            r = _run_bounded(["d64copy", "-s", "18", "-e", "18", DRIVE, p18], 30, proc_store)
-            if cancel_event is not None and cancel_event.is_set():
-                res["error"] = "cancelled"
-                return res
-            data = d64._read_bytes(p18) if os.path.exists(p18) else b""
-            if r is None or r[0] != 0 or len(data) not in common.IMAGE_FORMATS or \
-                    not re.search(r'\d+ blocks copied', r[1]):
-                res["error"] = "could not read the directory track (18)"
-                return res
-            bam = data[d64._blk(18, 0) * 256:d64._blk(18, 0) * 256 + 256]
-            res["double_sided"] = bam[3] == 0x80
-            res["disk_name"] = bam[0x90:0xA0].rstrip(b"\xa0").decode("latin-1")
-            res["ext_bam"] = ("SpeedDOS-style" if any(bam[0xC0:0xD4]) else
-                              "DolphinDOS-style" if any(bam[0xAC:0xC0]) else None)
-        p36 = os.path.join(tmp, "t36.d64")
-        r = _run_bounded(["d64copy", "-s", "36", "-e", "36", "-r", "0", DRIVE, p36], 30, proc_store)
-        if cancel_event is not None and cancel_event.is_set():
-            res["error"] = "cancelled"
-            return res
-        if r is None:
-            # The watchdog stopped d64copy. Don't guess "35 tracks" from that: callers
-            # must tell the user the check failed (t36_checked stays False).
-            reset_and_settle()
-            return res
-        res["t36_checked"] = True
-        data = d64._read_bytes(p36) if os.path.exists(p36) else b""
-        if len(data) == 196608 and r[0] == 0 and re.search(r'\d+ blocks copied', r[1]):
-            # No error table: d64copy left it out because nothing failed (seen on full
-            # reads; single-track reads have so far always included one).
-            res["t36_readable"], res["t36_ok"] = True, 17
-            b = data[d64._blk(36, 0) * 256:d64._blk(37, 0) * 256]
-            res["t36_data"] = any(any(b[i:i + 256]) and not (b[i] == 0x4B and not any(
-                x != 1 for x in b[i + 1:i + 256])) for i in range(0, len(b), 256))
-        elif len(data) == 197376:                    # 40 tracks + error bytes
-            codes = [data[196608 + d64._blk(36, s)] for s in range(17)]
-            res["t36_ok"] = sum(1 for c in codes if c == 1)
-            res["t36_readable"] = res["t36_ok"] == 17
-            res["t36_partial"] = 0 < res["t36_ok"] < 17
-            for s in range(17):
-                if codes[s] != 1:
-                    continue
-                b = data[d64._blk(36, s) * 256:d64._blk(36, s) * 256 + 256]
-                if any(b) and not (b[0] == 0x4B and not any(x != 1 for x in b[1:])):
-                    res["t36_data"] = True
-    common.log_event(f"--- disk check result: {res}")
-    return res
-
-
-# Drive code from drive/erase.s (built with cl65 -t none --start-addr 0x500); keep the two in
-# step. Run as an execute job ($E0) from buffer 2, it overwrites one whole track with
-# sync-free bytes and reports $01 OK or $08 write protected in job slot $02.
-# The ROM code our drive routines rely on: the job exit at $F969 (erase.s and salv.s) and
-# SYNC at $F556 (the routine salv.s's own wait copies). Checked before any of our code is
-# uploaded (Antti, 2026-12-02: check the drive's ROM before running 6502 code in it): the
-# bytes read from the drive must have these SHA-256 sums. Sums, not the bytes themselves:
-# the ROM is Commodore's, and this repo is public. The same in all six ROMs VICE 3.9 ships
-# for the 1540, 1541 (325302-01 + 901229-05, also read off Antti's drive), 1541-II
-# (251968-03), 1570 (315090-01) and 1571 (310654-05, 318047-01).
-ROM_ENTRIES = {0xF556: (24, "29244185145e0a94f462f045c92d368f9265b3dc0831549d2105e8a0501b0843"),
-               0xF969: (16, "0d17a01dee9c18ccf0675f8a95661593dab9988cd945d88480ac437ec2477fd2")}
-
-
-def drive_rom_problem(tmp, proc_store=None, cancel_event=None):
-    """None when the drive's ROM holds what our drive code relies on (ROM_ENTRIES), else why
-    not. A few dozen bytes read with M-R, a fraction of a second."""
-    for addr, (count, digest) in ROM_ENTRIES.items():
-        got = _drive_mem_read(addr, count, tmp, proc_store, cancel_event)
-        if got is None:
-            return f"drive {DRIVE} didn't answer a ROM read"
-        if hashlib.sha256(got).hexdigest() != digest:
-            return (f"drive {DRIVE}'s ROM differs from the 1541/1571 ROMs our drive code was written "
-                    f"for (at ${addr:04X}); nothing was run in the drive")
-    return None
-
-
-ERASE_CODE = bytes.fromhex(
-    "ad001c2910d005a9084c69f9a9558d011ca9ff8d031cad0c1c291f09c08d0c1c"
-    "a220a000a95550feb88d011cc8d0f7cad0f450feb8ad0c1c09e08d0c1ca9008d"
-    "031ca9014c69f9")
-_JOB2, _HDR2, _BUF2 = 0x0002, 0x000A, 0x0500     # job slot, header table, buffer #2
-
-
-def _drive_mem_write(addr, data, tmp, proc_store=None, cancel_event=None):
-    if cancel_event is not None and cancel_event.is_set():
-        return False      # the cancel sequence owns the bus now
-    path = os.path.join(tmp, "upload.bin")
-    with open(path, "wb") as f:
-        f.write(data)
-    r = _run_bounded(["cbmctrl", "upload", DRIVE, hex(addr), path], 10, proc_store)
-    return r is not None and r[0] == 0
-
-
-def _drive_mem_read(addr, count, tmp, proc_store=None, cancel_event=None):
-    if cancel_event is not None and cancel_event.is_set():
-        return None
-    path = os.path.join(tmp, "download.bin")
-    if os.path.exists(path):
-        os.remove(path)
-    r = _run_bounded(["cbmctrl", "download", DRIVE, hex(addr), str(count), path], 10,
-                     proc_store)
-    if r is None or r[0] != 0 or not os.path.exists(path):
-        return None
-    data = d64._read_bytes(path)
-    return data if len(data) == count else None
-
-
-def _drive_job(code, tmp, proc_store=None, cancel_event=None, timeout=20):
-    """Put a job in slot 2 and wait for the controller to finish it. Returns the result
-    byte ($01 = OK), or None if the drive didn't answer or the job didn't finish."""
-    if not _drive_mem_write(_JOB2, bytes([code]), tmp, proc_store, cancel_event):
-        return None
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        b = _drive_mem_read(_JOB2, 1, tmp, proc_store, cancel_event)
-        if b is None:
-            return None
-        if b[0] < 0x80:
-            return b[0]
-        if cancel_event is not None and cancel_event.is_set():
-            return None
-        time.sleep(0.1)
-    return None
-
-
-def recover_head(bump=True):
-    """Get the drive out of 74,DRIVE NOT READY caused by where the head is, not by the disk.
-
-    After a reset or disk change the DOS checks the drive by reading one sector header on
-    whatever track the head is on (1541 ROM LC63D → LD00E, a seek job). If that track is
-    unreadable (erased, unformatted, beyond track 35 on a 35-track disk, or the head lost
-    between tracks) it sets its not-ready flag and answers 74 to everything until an `I`
-    or a disk change, even once the head is back on a good track (found 2026-11-25 after a
-    cancelled erase left the head on a blank track 12; a seek to 18 alone didn't help, `I`
-    did). So: bump (head to track 1, position known), seek track 18, `I`. Returns the
-    drive status text. Uses job slot 2 only; writes nothing to the disk."""
-    with tempfile.TemporaryDirectory() as tmp:
-        if bump and _drive_mem_write(_HDR2, bytes([1, 0]), tmp):
-            _drive_job(0xC0, tmp)
-        if _drive_mem_write(_HDR2, bytes([18, 0]), tmp):
-            _drive_job(0xB0, tmp)
-    _run_bounded(["cbmctrl", "command", DRIVE, "I"], 10)
-    return drive_status()[1]
-
-
-def erase_tracks(tracks, on_progress=None, proc_store=None, cancel_event=None):
-    """Erase the given tracks (1–40) by writing sync-free bytes over each one, so the drive
-    reads them as never formatted. Bumps the head first, so the controller knows where it
-    is whatever is (or isn't) on the disk. Returns (ok, message).
-
-    A 1571 is put in 1541 mode first (U0>M0, drive-1571-users-guide-1985 p.13): the drive
-    code relies on the 1541-mode ROM's job exit at $F969."""
-    common.log_event(f"--- erase tracks {tracks[0]}–{tracks[-1]} on drive {DRIVE}")
-    reset_and_settle()
-    if cancel_event is not None and cancel_event.is_set():
-        return False, "cancelled"
-    det = _run_bounded(["cbmctrl", "detect"], 10)
-    model = dict(parse_detect(det[1])).get(DRIVE, "") if det and det[0] == 0 else ""
-    if not model:
-        return False, f"drive {DRIVE} does not answer"
-    if not re.search(r'\b15(41|70|71)\b', model):
-        return False, f"erasing is only implemented for 1541/1570/1571 drives, not {model}"
-    if model.startswith(("1570", "1571")):
-        _run_bounded(["cbmctrl", "command", DRIVE, "U0>M0"], 10)
-        drive_status()
-    with tempfile.TemporaryDirectory() as tmp:
-        if cancel_event is not None and cancel_event.is_set():
-            return False, "cancelled"
-        rom = drive_rom_problem(tmp, proc_store, cancel_event)
-        if rom:
-            return False, rom
-        if not _drive_mem_write(_BUF2, ERASE_CODE, tmp, proc_store, cancel_event) or \
-                _drive_mem_read(_BUF2, len(ERASE_CODE), tmp, proc_store, cancel_event) != ERASE_CODE:
-            return False, "could not load the erase routine into the drive"
-        # Bump: head to track 1, a known position (the ROM sets its current track to 1;
-        # LF37C in the 1541 ROM). The controller reads the slot's header track before
-        # any job, so give it a valid one.
-        r = (_drive_job(0xC0, tmp, proc_store, cancel_event)
-             if _drive_mem_write(_HDR2, bytes([1, 0]), tmp, proc_store, cancel_event) else None)
-        if r != 0x01:
-            return False, ("cancelled" if cancel_event is not None and cancel_event.is_set()
-                           else f"head bump failed (job result {r})")
-        for i, t in enumerate(tracks):
-            if cancel_event is not None and cancel_event.is_set():
-                return False, "cancelled"
-            if on_progress:
-                on_progress(t, i / len(tracks))
-            if not _drive_mem_write(_HDR2, bytes([t, 0]), tmp, proc_store, cancel_event):
-                return False, f"drive stopped answering at track {t}"
-            r = _drive_job(0xE0, tmp, proc_store, cancel_event)
-            if r == 0x08:
-                # A disk not fully in blocks the sensor and reads as protected (measured on the
-                # 1541, 2026-12-03; an empty drive reads write-enabled), so the message doesn't
-                # blame the disk alone.
-                return False, (f"drive {DRIVE} reports write protect, so nothing was erased. Is there "
-                               "a write-enabled disk in the drive, fully in and with the lever "
-                               "closed? A disk not fully in reads as protected") if i == 0 else \
-                              f"write protect at track {t}"
-            if r != 0x01:
-                if cancel_event is not None and cancel_event.is_set():
-                    return False, "cancelled"
-                return False, f"erasing track {t} failed (job result {r})"
-        if on_progress:
-            on_progress(tracks[-1], 1.0)
-        if cancel_event is not None and cancel_event.is_set():
-            return False, "cancelled"
-    # Park the head on track 18 and re-read the BAM (the drive's copy is stale). A plain
-    # reset would leave the head on the last, now blank, track: 74 until a disk change.
-    recover_head(bump=False)
-    common.log_event("--- erase done")
-    return True, "done"
-
+from dm import cbm
 
 # --- Disk health check ---
 
@@ -556,29 +43,29 @@ def read_track_raw(track, tmp, proc_store=None, home=False, cancel_event=None):
     older format with another ID, a read of 36 left that ID learnt, and the next d64copy
     failed with 29, DISK ID MISMATCH,18,00 (every other track 37–40, 2026-12-01)."""
     path = os.path.join(tmp, f"t{track:02}.d64")
-    reset_and_settle()
+    cbm.reset_and_settle()
     if home:
-        recover_head(bump=False)
+        cbm.recover_head(bump=False)
     # A Cancel during the reset's 2 s settle: the cancel sequence owns the bus now. Starting
     # d64copy here held the adapter while the cancel's detect ran, which then failed with
     # LIBUSB_ERROR_ACCESS and reported no drive (2026-12-02, Check health on the 1541).
     if cancel_event is not None and cancel_event.is_set():
         return None, None, False
-    rc = stream_cmd(["d64copy", "-s", str(track), "-e", str(track), "-r", "0", "-E", "always",
-                     DRIVE, path], lambda t: None, proc_store, stall_after=HEALTH_TRACK_STALL)
+    rc = cbm.stream_cmd(["d64copy", "-s", str(track), "-e", str(track), "-r", "0", "-E", "always",
+                     cbm.DRIVE, path], lambda t: None, proc_store, stall_after=HEALTH_TRACK_STALL)
     raw = d64._read_bytes(path) if os.path.exists(path) else b""
     if os.path.exists(path):
         os.remove(path)
     n, first = d64.SECTORS_PER_TRACK[track - 1], d64._blk(track, 0)
     blocks = {174848: 683, 175531: 683, 196608: 768, 197376: 768}.get(len(raw))
     if blocks is None or first + n > blocks:
-        return None, None, rc == STALLED
+        return None, None, rc == cbm.STALLED
     data = raw[first * 256:(first + n) * 256]
     if len(raw) > blocks * 256:
         codes = list(raw[blocks * 256 + first:blocks * 256 + first + n])
     else:
         codes = [1] * n     # no error table: d64copy leaves it out when nothing failed
-    return codes, data, rc == STALLED
+    return codes, data, rc == cbm.STALLED
 
 
 def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=None):
@@ -603,7 +90,7 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
     none_read = lambda codes: not codes or not any(c == 1 for c in codes)
     total = sum(d64.SECTORS_PER_TRACK[:40])
     data, errs = bytearray(total * 256), bytearray(total)
-    common.log_event(f"--- disk health check on drive {DRIVE}, tracks 1–{tracks}")
+    common.log_event(f"--- disk health check on drive {cbm.DRIVE}, tracks 1–{tracks}")
     order = list(range(1, tracks + 1))
     with tempfile.TemporaryDirectory() as tmp:
         while order:
@@ -628,7 +115,7 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
             # drive code sets it on every run. But d64copy reads track 18 through the DOS after
             # the reset, which leaves the disk ID in $12/$13 (00 00 when that read failed).
             # Tracks 1–35 only: beyond them a leftover 40-track format can carry another ID.
-            ident = _drive_mem_read(DISK_ID, 2, tmp, proc_store, cancel_event) if t <= 35 else None
+            ident = cbm._drive_mem_read(cbm.DISK_ID, 2, tmp, proc_store, cancel_event) if t <= 35 else None
             if ident and ident != b"\0\0":
                 if ref_id is None and not none_read(codes):
                     ref_id = ident
@@ -652,16 +139,16 @@ def check_disk_health(tracks=40, on_track=None, proc_store=None, cancel_event=No
                 common.log_event(f"--- health check: nothing reads on tracks 1 and 18, stopped")
                 break
             if stalled:
-                reset_and_settle()
-                det = _run_bounded(["cbmctrl", "detect"], 10)
-                if not det or det[0] != 0 or DRIVE not in dict(parse_detect(det[1])):
+                cbm.reset_and_settle()
+                det = cbm._run_bounded(["cbmctrl", "detect"], 10)
+                if not det or det[0] != 0 or cbm.DRIVE not in dict(cbm.parse_detect(det[1])):
                     res["lost"] = t
-                    common.log_event(f"--- health check: drive {DRIVE} gone after track {t}")
+                    common.log_event(f"--- health check: drive {cbm.DRIVE} gone after track {t}")
                     break
     if not res["cancelled"] and not res["lost"]:
-        reset_and_settle()
+        cbm.reset_and_settle()
         if max(res["tracks"], default=0) > 35 and not res["moved"]:
-            recover_head()
+            cbm.recover_head()
     bam = data[d64._blk(18, 0) * 256:d64._blk(18, 0) * 256 + 256]
     res["ext_bam"] = any(bam[0xC0:0xD4]) or any(bam[0xAC:0xC0])     # SpeedDOS or DolphinDOS style
     blocks = total if extra_tracks(res) in ("full", "partial") else sum(d64.SECTORS_PER_TRACK[:35])
@@ -770,33 +257,33 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
     total = sum(d64.SECTORS_PER_TRACK[:40])
     data, errs = bytearray(total * 256), bytearray(total)
     cancelled = lambda: cancel_event is not None and cancel_event.is_set()
-    common.log_event(f"--- salvage read on drive {DRIVE}, tracks 1–40, drive code (salv.s)")
-    reset_and_settle()
-    det = _run_bounded(["cbmctrl", "detect"], 10)
-    model = dict(parse_detect(det[1])).get(DRIVE, "") if det and det[0] == 0 else ""
+    common.log_event(f"--- salvage read on drive {cbm.DRIVE}, tracks 1–40, drive code (salv.s)")
+    cbm.reset_and_settle()
+    det = cbm._run_bounded(["cbmctrl", "detect"], 10)
+    model = dict(cbm.parse_detect(det[1])).get(cbm.DRIVE, "") if det and det[0] == 0 else ""
     if not re.search(r'\b15(40|41|70|71)\b', model):
-        res["error"] = (f"drive {DRIVE} does not answer" if not model else
+        res["error"] = (f"drive {cbm.DRIVE} does not answer" if not model else
                         f"salvage is only implemented for 1541/1570/1571 drives, not {model}")
     elif model.startswith(("1570", "1571")):
-        _run_bounded(["cbmctrl", "command", DRIVE, "U0>M0"], 10)     # 1541 mode: our code
-        drive_status()                                                # exits through $F969
+        cbm._run_bounded(["cbmctrl", "command", cbm.DRIVE, "U0>M0"], 10)     # 1541 mode: our code
+        cbm.drive_status()                                                # exits through $F969
     with tempfile.TemporaryDirectory() as tmp:
         if not res["error"]:
-            res["error"] = drive_rom_problem(tmp, proc_store, cancel_event)
+            res["error"] = cbm.drive_rom_problem(tmp, proc_store, cancel_event)
         if not res["error"] and (
-                not _drive_mem_write(_BUF2, SALV_CODE, tmp, proc_store, cancel_event)
-                or _drive_mem_read(_BUF2, len(SALV_CODE), tmp, proc_store, cancel_event) != SALV_CODE):
+                not cbm._drive_mem_write(cbm._BUF2, SALV_CODE, tmp, proc_store, cancel_event)
+                or cbm._drive_mem_read(cbm._BUF2, len(SALV_CODE), tmp, proc_store, cancel_event) != SALV_CODE):
             res["error"] = "could not load the salvage routine into the drive"
         # A bump first: the controller then knows where the head is, whatever is on the disk.
-        if not res["error"] and _drive_mem_write(_HDR2, bytes([1, 0]), tmp, proc_store, cancel_event):
-            _drive_job(0xC0, tmp, proc_store, cancel_event)
+        if not res["error"] and cbm._drive_mem_write(cbm._HDR2, bytes([1, 0]), tmp, proc_store, cancel_event):
+            cbm._drive_job(0xC0, tmp, proc_store, cancel_event)
         # The disk-change flag (WPSW, $1C; CLAUDE.md "Disk change detection"): the reset above
         # set it, and nothing here goes through the DOS, so it would stay set. Cleared now, a
         # set flag after a track means the disk was taken out or moved since (2026-12-08).
         # Safe: the closing recover_head() sends `I`, so the DOS learns the disk ID again.
         # 1541/1570 only, where we've measured it.
         watch = not res["error"] and re.search(r'\b15(40|41|70)\b', model) and \
-            _drive_mem_write(WPSW, b"\x00", tmp, proc_store, cancel_event)
+            cbm._drive_mem_write(cbm.WPSW, b"\x00", tmp, proc_store, cancel_event)
         for t in ([] if res["error"] else tracks):
             if cancelled():
                 res["cancelled"] = True
@@ -809,16 +296,16 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
                     if cancelled():
                         break
                     t0 = time.monotonic()
-                    ok = (_drive_mem_write(_SALV_WANT, salvage_want(t, sec), tmp, proc_store, cancel_event)
-                          and _drive_mem_write(_HDR2, bytes([t, sec]), tmp, proc_store, cancel_event))
-                    r = _drive_job(0xE0, tmp, proc_store, cancel_event) if ok else None
+                    ok = (cbm._drive_mem_write(_SALV_WANT, salvage_want(t, sec), tmp, proc_store, cancel_event)
+                          and cbm._drive_mem_write(cbm._HDR2, bytes([t, sec]), tmp, proc_store, cancel_event))
+                    r = cbm._drive_job(0xE0, tmp, proc_store, cancel_event) if ok else None
                     if r is None:
                         silent = not cancelled()
                         break
                     code = r
                     if r == 0x01:
-                        raw = (_drive_mem_read(_SALV_RAW, 256, tmp, proc_store, cancel_event) or b"") + \
-                              (_drive_mem_read(0x01BA, 70, tmp, proc_store, cancel_event) or b"")
+                        raw = (cbm._drive_mem_read(_SALV_RAW, 256, tmp, proc_store, cancel_event) or b"") + \
+                              (cbm._drive_mem_read(0x01BA, 70, tmp, proc_store, cancel_event) or b"")
                         if len(raw) != 326:
                             silent = not cancelled()
                             break
@@ -860,18 +347,18 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
             common.log_event(f"--- salvage track {t}: " + ", ".join(jobs))
             if on_track:
                 on_track(t, codes)
-            if watch and (_drive_mem_read(WPSW, 1, tmp, proc_store, cancel_event) or b"\0")[0]:
+            if watch and (cbm._drive_mem_read(cbm.WPSW, 1, tmp, proc_store, cancel_event) or b"\0")[0]:
                 res["moved"] = t
                 common.log_event(f"--- salvage: the disk was taken out or moved during track {t}, stopped")
                 break
             if silent:
-                det = _run_bounded(["cbmctrl", "detect"], 10)
-                if not det or det[0] != 0 or DRIVE not in dict(parse_detect(det[1])):
+                det = cbm._run_bounded(["cbmctrl", "detect"], 10)
+                if not det or det[0] != 0 or cbm.DRIVE not in dict(cbm.parse_detect(det[1])):
                     res["lost"] = t
-                    common.log_event(f"--- salvage: drive {DRIVE} gone at track {t}")
+                    common.log_event(f"--- salvage: drive {cbm.DRIVE} gone at track {t}")
                     break
     if not res["cancelled"] and not res["lost"] and not res["error"] and not res["moved"]:
-        recover_head()                      # bump, track 18, `I`: the DOS starts afresh
+        cbm.recover_head()                      # bump, track 18, `I`: the DOS starts afresh
     got40 = any(c in _SALVAGE_KEEP for t in range(36, 41) for c in res["tracks"].get(t, []))
     blocks = total if got40 else sum(d64.SECTORS_PER_TRACK[:35])
     res["image"] = bytes(data[:blocks * 256]) + bytes(errs[:blocks])
@@ -910,7 +397,7 @@ def describe_salvage(res):
     if res["cancelled"]:
         head = f"Cancelled after {len(res['tracks'])} tracks."
     elif res["lost"]:
-        head = f"Drive {DRIVE} stopped answering at track {res['lost']}: switch it off and on again."
+        head = f"Drive {cbm.DRIVE} stopped answering at track {res['lost']}: switch it off and on again."
     elif res.get("moved"):
         head = (f"Stopped at track {res['moved']}: the disk was taken out or moved. What was read "
                 f"before that is kept.")
@@ -938,7 +425,7 @@ def extra_tracks(res):
 
 
 def _sector_problem(code):
-    return "not read" if code == 0 else _job_error(code)
+    return "not read" if code == 0 else cbm._job_error(code)
 
 
 def describe_health(res):
@@ -978,7 +465,7 @@ def describe_health(res):
             " 40-track format that this disk's BAM doesn't use: harmless for the standard DOS; "
             "Erase removes it.") if leftover else ""
     if res.get("empty"):
-        return (f"Nothing reads on tracks 1 and 18: no disk in drive {DRIVE}, or the disk isn't "
+        return (f"Nothing reads on tracks 1 and 18: no disk in drive {cbm.DRIVE}, or the disk isn't "
                 "formatted. Stopped there, to spare the drive. To check an unformatted disk, tick "
                 "\"Erase and format first\"."), []
     if res["cancelled"]:
@@ -990,7 +477,7 @@ def describe_health(res):
                    "another disk is in the drive") + f". Not a verdict on the disk; check it again. "
                    f"{bad} bad sectors on the {done} tracks read.")
     elif res["lost"]:
-        verdict = (f"Drive {DRIVE} stopped answering after track {res['lost']}: switch it off and "
+        verdict = (f"Drive {cbm.DRIVE} stopped answering after track {res['lost']}: switch it off and "
                    f"on again. {bad} bad sectors on the {done} tracks read.")
     elif not bad and not unread:
         verdict = (f"Healthy: all {sum(d64.SECTORS_PER_TRACK[:last])} sectors read on the first try{shape}"
@@ -1031,35 +518,6 @@ DIR_BACKUP_DIR = os.path.expanduser("~/Library/Application Support/Diskmasher/di
 # Salvage's raw GCR captures of the sectors that didn't read cleanly, one JSON per run, for
 # later analysis and repair (OPEN.md "Salvage, next steps").
 SALVAGE_RAW_DIR = os.path.expanduser("~/Library/Application Support/Diskmasher/salvage-raw")
-
-
-def _job_error(code):
-    """Controller job result → DOS error text (codes: c64-inside-commodore-dos p.103)."""
-    names = {0x02: "20, READ ERROR (header not found)", 0x03: "21, READ ERROR (no sync)",
-             0x04: "22, READ ERROR (data block not found)", 0x05: "23, READ ERROR (checksum)",
-             0x07: "25, WRITE ERROR (verify)", 0x08: "26, WRITE PROTECT ON",
-             0x09: "27, READ ERROR (header checksum)", 0x0B: "29, DISK ID MISMATCH",
-             0x0F: "74, DRIVE NOT READY"}
-    return names.get(code, "no answer from the drive" if code is None else f"job result ${code:02X}")
-
-
-def _read_sector(t, s, tmp, proc_store=None, cancel_event=None):
-    """(bytes, None) or (None, error text). Job $80 into buffer 2, then download it."""
-    if not _drive_mem_write(_HDR2, bytes([t, s]), tmp, proc_store, cancel_event):
-        return None, "no answer from the drive"
-    r = _drive_job(0x80, tmp, proc_store, cancel_event)
-    if r != 0x01:
-        return None, _job_error(r)
-    data = _drive_mem_read(_BUF2, 256, tmp, proc_store, cancel_event)
-    return (data, None) if data else (None, "no answer from the drive")
-
-
-def _write_sector(t, s, data, tmp):
-    """None or error text. Upload to buffer 2, then job $90. Not cancellable on purpose."""
-    if not _drive_mem_write(_BUF2, data, tmp) or not _drive_mem_write(_HDR2, bytes([t, s]), tmp):
-        return "no answer from the drive"
-    r = _drive_job(0x90, tmp)
-    return None if r == 0x01 else _job_error(r)
 
 
 def _petscii_key(raw):
@@ -1122,22 +580,22 @@ def _read_directory(tmp, proc_store=None, cancel_event=None):
     error "cancelled" after a Cancel."""
     def cancelled():
         return cancel_event is not None and cancel_event.is_set()
-    ok = (_drive_mem_write(_HDR2, bytes([1, 0]), tmp, proc_store, cancel_event)
-          and _drive_job(0xC0, tmp, proc_store, cancel_event) == 0x01
-          and _drive_mem_write(_HDR2, bytes([18, 0]), tmp, proc_store, cancel_event))
-    r = _drive_job(0xB0, tmp, proc_store, cancel_event) if ok else None
+    ok = (cbm._drive_mem_write(cbm._HDR2, bytes([1, 0]), tmp, proc_store, cancel_event)
+          and cbm._drive_job(0xC0, tmp, proc_store, cancel_event) == 0x01
+          and cbm._drive_mem_write(cbm._HDR2, bytes([18, 0]), tmp, proc_store, cancel_event))
+    r = cbm._drive_job(0xB0, tmp, proc_store, cancel_event) if ok else None
     if cancelled():
         return None, None, "cancelled"
     if r != 0x01:
-        return None, None, f"can't find track 18: {_job_error(r)}"
-    bam, err = _read_sector(18, 0, tmp, proc_store, cancel_event)
+        return None, None, f"can't find track 18: {cbm._job_error(r)}"
+    bam, err = cbm._read_sector(18, 0, tmp, proc_store, cancel_event)
     if err:
         return None, None, ("cancelled" if cancelled() else f"reading 18/0: {err}")
     sectors, t, s = [], 18, 1
     while t:
         if t != 18 or s >= 19 or any(x[1] == s for x in sectors) or len(sectors) >= 18:
             return None, None, "the directory chain is broken; nothing was changed"
-        data, err = _read_sector(t, s, tmp, proc_store, cancel_event)
+        data, err = cbm._read_sector(t, s, tmp, proc_store, cancel_event)
         if err:
             return None, None, ("cancelled" if cancelled() else f"reading 18/{s}: {err}")
         sectors.append((t, s, data))
@@ -1157,7 +615,7 @@ def _save_dir_backup(bam, sectors, what, meta=None):
         backup = backup.rsplit(".", 1)[0].rsplit("~", 1)[0] + f"~{n}.json"
         n += 1
     with open(backup, "w") as f:
-        json.dump({"drive": DRIVE, "disk_name": bam[0x90:0xA0].hex(),
+        json.dump({"drive": cbm.DRIVE, "disk_name": bam[0x90:0xA0].hex(),
                    "disk_id": bam[0xA2:0xA4].hex(), "made": time.strftime("%Y-%m-%d %H:%M:%S"),
                    "note": f"original directory sectors before: {what}; Disk → Undo uses it",
                    **(meta or {}),
@@ -1211,19 +669,19 @@ def rewrite_directory(listing, choose, what, on_step=None, proc_store=None, canc
     def cancelled():
         return cancel_event is not None and cancel_event.is_set()
 
-    common.log_event(f"--- {what} on drive {DRIVE}")
+    common.log_event(f"--- {what} on drive {cbm.DRIVE}")
     step("Preparing the drive…")
-    reset_and_settle()
+    cbm.reset_and_settle()
     if cancelled():
         return False, "cancelled", None
-    det = _run_bounded(["cbmctrl", "detect"], 10)
-    model = dict(parse_detect(det[1])).get(DRIVE, "") if det and det[0] == 0 else ""
+    det = cbm._run_bounded(["cbmctrl", "detect"], 10)
+    model = dict(cbm.parse_detect(det[1])).get(cbm.DRIVE, "") if det and det[0] == 0 else ""
     if not re.search(r'\b15(41|70|71)\b', model):
-        return False, (f"drive {DRIVE} does not answer" if not model else
+        return False, (f"drive {cbm.DRIVE} does not answer" if not model else
                        f"only implemented for 1541/1570/1571 drives, not {model}"), None
     if model.startswith(("1570", "1571")):
-        _run_bounded(["cbmctrl", "command", DRIVE, "U0>M0"], 10)
-        drive_status()
+        cbm._run_bounded(["cbmctrl", "command", cbm.DRIVE, "U0>M0"], 10)
+        cbm.drive_status()
 
     with tempfile.TemporaryDirectory() as tmp:
         step("Reading the directory…")
@@ -1257,24 +715,24 @@ def rewrite_directory(listing, choose, what, on_step=None, proc_store=None, canc
 
         step("Writing the directory…")
         for n, i in enumerate(changed):       # not cancellable: never leave half a directory
-            err = _write_sector(sectors[i][0], sectors[i][1], new[i], tmp)
+            err = cbm._write_sector(sectors[i][0], sectors[i][1], new[i], tmp)
             if err and n == 0 and err.startswith("26,") and not (meta and meta.get("added")):
                 # Write protect on the first sector: nothing was written, so the backup
                 # must not offer an Undo of a change that never happened (2026-12-03).
                 _mark_backup_unused(backup)
-                return False, f"drive {DRIVE} reports write protect ({err})", None
+                return False, f"drive {cbm.DRIVE} reports write protect ({err})", None
             if err:
                 return False, (f"writing 18/{sectors[i][1]} failed: {err}. The original "
                                f"directory is saved in {backup}"), backup
         step("Checking what was written…")
         for i in changed:
-            data, err = _read_sector(sectors[i][0], sectors[i][1], tmp)
+            data, err = cbm._read_sector(sectors[i][0], sectors[i][1], tmp)
             if err or data != new[i]:
                 return False, (f"18/{sectors[i][1]} doesn't read back as written "
                                f"({err or 'different bytes'}). The original directory is "
                                f"saved in {backup}"), backup
-    _run_bounded(["cbmctrl", "command", DRIVE, "I"], 10)
-    drive_status()
+    cbm._run_bounded(["cbmctrl", "command", cbm.DRIVE, "I"], 10)
+    cbm.drive_status()
     common.log_event(f"--- done: {what}")
     return True, None, backup
 
@@ -1342,19 +800,19 @@ def rename_disk(new_name, expect, on_step=None, proc_store=None, cancel_event=No
     if problem:
         return False, problem[0].lower() + problem[1:].rstrip(".")
     raw = new_name.upper().encode("ascii")
-    common.log_event(f"--- rename disk on drive {DRIVE} to {new_name!r}")
+    common.log_event(f"--- rename disk on drive {cbm.DRIVE} to {new_name!r}")
     step("Preparing the drive…")
-    reset_and_settle()
+    cbm.reset_and_settle()
     if cancelled():
         return False, "cancelled"
-    det = _run_bounded(["cbmctrl", "detect"], 10)
-    model = dict(parse_detect(det[1])).get(DRIVE, "") if det and det[0] == 0 else ""
+    det = cbm._run_bounded(["cbmctrl", "detect"], 10)
+    model = dict(cbm.parse_detect(det[1])).get(cbm.DRIVE, "") if det and det[0] == 0 else ""
     if not re.search(r'\b15(41|70|71)\b', model):
-        return False, (f"drive {DRIVE} does not answer" if not model else
+        return False, (f"drive {cbm.DRIVE} does not answer" if not model else
                        f"only implemented for 1541/1570/1571 drives, not {model}")
     if model.startswith(("1570", "1571")):
-        _run_bounded(["cbmctrl", "command", DRIVE, "U0>M0"], 10)
-        drive_status()
+        cbm._run_bounded(["cbmctrl", "command", cbm.DRIVE, "U0>M0"], 10)
+        cbm.drive_status()
     with tempfile.TemporaryDirectory() as tmp:
         step("Reading the disk name…")
         bam, sectors, err = _read_directory(tmp, proc_store, cancel_event)
@@ -1372,16 +830,16 @@ def rename_disk(new_name, expect, on_step=None, proc_store=None, cancel_event=No
         backup = _save_dir_backup(bam, [(18, 0, bam)], f"rename the disk to {new_name!r}",
                                   {"op": "rename"})
         step("Writing the new name…")
-        err = _write_sector(18, 0, bytes(new), tmp)
+        err = cbm._write_sector(18, 0, bytes(new), tmp)
         if err:
             return False, f"writing 18/0 failed: {err}. The old BAM is saved in {backup}"
         step("Checking what was written…")
-        data, err = _read_sector(18, 0, tmp)
+        data, err = cbm._read_sector(18, 0, tmp)
         if err or data != bytes(new):
             return False, (f"18/0 doesn't read back as written ({err or 'different bytes'}). "
                            f"The old BAM is saved in {backup}")
-    _run_bounded(["cbmctrl", "command", DRIVE, "I"], 10)
-    drive_status()
+    cbm._run_bounded(["cbmctrl", "command", cbm.DRIVE, "I"], 10)
+    cbm.drive_status()
     common.log_event("--- done: rename disk")
     return True, f'the disk is now called "{new_name.upper()}"'
 
@@ -1441,8 +899,8 @@ def listing_differences(listing, b):
         return ""
     names_now = {k[0] for k in now}
     names_then = {k[0] for k in full}
-    shown = {_petscii_key(n.encode("latin-1", "replace")): cbm_display(n) for _, n, _ in listing}
-    shown.update({_petscii_key(_entry_name(x)): cbm_display(_entry_name(x).decode("latin-1")).upper()
+    shown = {_petscii_key(n.encode("latin-1", "replace")): cbm.cbm_display(n) for _, n, _ in listing}
+    shown.update({_petscii_key(_entry_name(x)): cbm.cbm_display(_entry_name(x).decode("latin-1")).upper()
                   for x in then})
     gone = sorted(shown[k] for k in names_then - names_now)
     new = sorted(shown[k] for k in names_now - names_then)
@@ -1481,7 +939,7 @@ def undo_rearrange(listing, on_step=None, proc_store=None, cancel_event=None, en
         return cancel_event is not None and cancel_event.is_set()
 
     step("Preparing the drive…")
-    reset_and_settle()
+    cbm.reset_and_settle()
     if cancelled():
         return False, "cancelled"
     with tempfile.TemporaryDirectory() as tmp:
@@ -1519,16 +977,16 @@ def undo_rearrange(listing, on_step=None, proc_store=None, cancel_event=None, en
         for name in sorted(added):
             if cancelled():
                 return False, "cancelled"
-            _run_bounded(["cbmctrl", "command", DRIVE, "S0:" + name.decode("latin-1")], 30)
-            code, st = drive_status()
+            cbm._run_bounded(["cbmctrl", "command", cbm.DRIVE, "S0:" + name.decode("latin-1")], 30)
+            code, st = cbm.drive_status()
             if code != 1:
                 return False, f"removing {name.decode('latin-1')} failed (drive status: {st})"
             removed.append(name.decode("latin-1"))
-        reset_and_settle()
-        raw = cbm_dir(DRIVE)
+        cbm.reset_and_settle()
+        raw = cbm.cbm_dir(cbm.DRIVE)
         if raw.startswith("Error"):
             return False, f"reading the directory after removing FB failed: {raw}"
-        _, _, listing, _ = parse_cbm_dir(raw)
+        _, _, listing, _ = cbm.parse_cbm_dir(raw)
 
     def choose(bodies):
         left, order = list(range(len(bodies))), []
@@ -1620,337 +1078,6 @@ def _bind_mac_multiselect(lb):
         lb.event_generate("<<ListboxSelect>>")
         return "break"
     lb.bind("<Command-Button-1>", _cmd_click)
-
-
-# --- CBM helpers ---
-
-def _stop_proc(proc, grace=3.0):
-    """Stop an opencbm process: SIGTERM, wait up to `grace` s, SIGKILL only if it is still alive.
-    A hard kill mid-IEC-transaction is what has wedged the xum1541 before, so the
-    gentle signal always gets its chance first."""
-    if proc is None or proc.poll() is not None:
-        return
-    common.log_event(f"stopping pid {proc.pid} ({' '.join(map(str, proc.args)) if isinstance(proc.args, list) else proc.args}) with SIGTERM")
-    try:
-        proc.terminate()
-    except Exception:
-        return
-    deadline = time.monotonic() + grace
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            return
-        time.sleep(0.1)
-    common.log_event(f"pid {proc.pid} ignored SIGTERM for {grace:.0f}s: SIGKILL")
-    try:
-        proc.kill()
-    except Exception:
-        pass
-
-
-# Every `cbmctrl reset` the app sends: a reset restarts the DOS, whose first check then
-# reports a disk change that didn't happen (2026-12-03: the dialog fired after Write image's
-# closing reset). The disk-change watch ignores, and clears, a flag set since a reset.
-RESET_COUNT = 0
-
-
-def _run_bounded(cmd, timeout, proc_store=None, quiet=False):
-    """Run a short command. Returns (returncode, output), or None if it hung past `timeout`.
-    Unlike subprocess.run(timeout=…), a hung process is stopped with _stop_proc, not SIGKILL.
-    With proc_store, the process sits in proc_store[0] while it runs, so Cancel can stop it.
-    quiet: not logged when it works (the disk-change poll, every second)."""
-    global RESET_COUNT
-    if cmd[:2] == ["cbmctrl", "reset"]:
-        RESET_COUNT += 1
-    started = time.monotonic()
-    try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, errors="replace")
-    except OSError as e:
-        return -1, str(e)
-    if proc_store is not None:
-        proc_store[0] = proc
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-        if not quiet or proc.returncode != 0:
-            common.log_cmd(cmd, started, f"exit {proc.returncode}", out)
-        return proc.returncode, out
-    except subprocess.TimeoutExpired:
-        _stop_proc(proc)
-        out = ""
-        try:
-            out = proc.communicate(timeout=2)[0] or ""
-        except Exception:
-            pass
-        common.log_cmd(cmd, started, f"HUNG past {timeout}s, stopped", out)
-        return None
-    finally:
-        if proc_store is not None:
-            proc_store[0] = None
-
-
-def parse_detect(text):
-    """[(unit, model)] from `cbmctrl detect` output, e.g. ' 8: 1571' → [("8", "1571")].
-    The model is the whole rest of the line: opencbm can't tell a 1541 from a 1540 by its
-    ROM and says "1540 or 1541" (seen 2026-11-26 on a light beige 1541)."""
-    return [(u, m.strip()) for u, m in
-            re.findall(r'^[ \t]*(\d+):[ \t]*(\S[^\n]*)', text or "", re.M)]
-
-
-def cbm_detect():
-    """`cbmctrl detect` output; "" when no drive answers (exit 1, no output), "Error: …"
-    when it hangs or reports an error (e.g. no xum1541 on USB)."""
-    r = _run_bounded(["cbmctrl", "detect"], 5)
-    if r is None:
-        return "Error: cbmctrl detect didn't answer in 5 s (replug the xum1541's USB cable)"
-    rc, out = r[0], (r[1] or "").strip()
-    if rc != 0 and out:
-        return f"Error: {out.splitlines()[-1]}"
-    return out
-
-
-def drive_status(drive=None, timeout=120):
-    """Read the drive's error channel; returns (code, text), code None if unreadable.
-    `cbmctrl command` returns as soon as the command is sent and the drive works on
-    afterwards (V0 returned in 0.1 s, the status read then waited 2.7 s), so reading the
-    status is how to wait until a command has finished, before the next bus request."""
-    r = _run_bounded(["cbmctrl", "status", drive or DRIVE], timeout)
-    if r is None or r[0] != 0:
-        return None, (r[1].strip() if r else "status read timed out")
-    text = r[1].strip()
-    m = re.match(r'\s*(\d+)\s*,', text)
-    return (int(m.group(1)) if m else None), text
-
-
-def _cbm_dir_once(drive):
-    """`cbmctrl dir` output (a drive error like 74 comes back as text, with exit 0), or
-    "Error: …" when it hangs or fails."""
-    r = _run_bounded(["cbmctrl", "dir", drive], 30)
-    if r is None:
-        return "Error: cbmctrl dir didn't answer in 30 s"
-    rc, out = r[0], (r[1] or "").strip()
-    if rc != 0 and not out:
-        # What a switched-off or unplugged drive looks like: exit 1, no output.
-        return NO_ANSWER.format(drive=drive)
-    if rc != 0:
-        return f"Error: {out.splitlines()[-1]}"
-    return out
-
-
-# One drive on the bus at a time (Antti, 2026-11-26): with a second device, d64copy reads
-# took ~75 % longer on both a 1541 and a 1571, and both early stalls seen on a 1571 had two
-# drives on the bus (opencbm-tools.md). Advice only: the Drive menu still offers them all.
-MULTI_DRIVE_NOTE = ("  More than one drive is on the bus: transfers are slower and less reliable. "
-                    "Switch off and unplug the drives you're not using.")
-
-NO_ANSWER = "Error: drive {drive} doesn't answer. Is it switched on and connected?"
-NO_DRIVE = ("Error: no drive answers on the bus. Switch one on (or check the cable), "
-            "then use Drive → Detect.")
-OTHER_DRIVES = "Error: drive {drive} doesn't answer. {others} {verb}: choose it in the Drive menu."
-
-
-# Drives whose last recovery from 74 still found no disk (cbm_dir). Not recovered again
-# until a listing reads: with no disk, every recovery bumped the head and the `I` made the
-# DOS retry its read with more head movement (Antti, 2026-12-02: FB-ify with no disk
-# refreshed in a loop, bumping each time).
-_NO_DISK = set()
-
-
-def cbm_dir(drive=None):
-    """Directory listing. On 74,DRIVE NOT READY, tries recover_head() once and reads again:
-    the DOS says 74 when the head sits on an unreadable track (see recover_head). If that
-    still gives 74, the drive is taken to be empty, and later 74s aren't recovered until a
-    listing reads (a disk put in is seen by the DOS itself, through the lever)."""
-    drive = drive or DRIVE
-    out = _cbm_dir_once(drive)
-    if out.startswith("74,") and drive == DRIVE and drive in _NO_DISK:
-        common.log_event(f"--- 74 on drive {drive} again: still no disk, no recovery this time")
-    elif out.startswith("74,") and drive == DRIVE:
-        common.log_event(f"--- 74 on drive {drive}: bump, seek track 18, initialise, read again")
-        recover_head()
-        out = _cbm_dir_once(drive)
-        if out.startswith("74,"):
-            _NO_DISK.add(drive)
-    if not out.startswith(("74,", "Error")):
-        _NO_DISK.discard(drive)
-    if out == NO_ANSWER.format(drive=drive):
-        # Is it this drive or the whole bus? A detect takes 0.1 s and tells.
-        others = [u for u, _ in parse_detect(cbm_detect())]
-        if not others:
-            return NO_DRIVE
-        return OTHER_DRIVES.format(drive=drive, verb="answers" if len(others) == 1 else "answer",
-                                   others="Drive " + ", ".join(others) if len(others) == 1
-                                   else "Drives " + ", ".join(others))
-    return out
-
-
-def cbm_display(text):
-    """A name, ID or type from `cbmctrl dir` as a Commodore shows it at power-up.
-
-    cbmctrl converts PETSCII to ASCII as the lowercase character set shows it: unshifted
-    letters ($41–$5A, what you type) come out lowercase and shifted ones ($C1–$DA)
-    uppercase. On the C64's default (uppercase/graphics) set the unshifted letters are
-    capitals, so swapping the case gives the familiar listing ("MATRIX"  PRG). Shifted
-    letters, graphics characters there, show as lowercase for now. Display only: the
-    names passed to cbmread/cbmwrite stay as cbmctrl gave them, since those tools
-    convert again."""
-    return text.swapcase()
-
-
-def cbm_command_name(name):
-    """A name from `cbmctrl dir` as it must appear in a DOS command (`cbmctrl command`
-    sends its text raw, no PETSCII conversion), or None when that can't be done reliably.
-
-    Unshifted letters, which cbmctrl lists in lowercase, are PETSCII $41–$5A, the same
-    bytes as ASCII capitals, so they're sent uppercased. Shifted letters (listed in
-    uppercase) and graphics characters have no safe ASCII form, and wildcard or separator
-    characters would change what the command means."""
-    if any(c.isupper() or not (" " <= c.upper() <= "_") or c in ',":=*?' for c in name):
-        return None
-    return name.upper()
-
-
-def new_name_problem(new, existing):
-    """Why `new` can't be a file name on the disk, or None. `existing`: names as cbmctrl
-    lists them. Same character rules as the Format check, plus no DOS command characters."""
-    if not new:
-        return "Type a name."
-    if len(new) > 16:
-        return f"The name is {len(new)} characters; at most 16 fit."
-    bad = sorted({c for c in new if not (" " <= c.upper() <= "Z") or c in ',":=*?'})
-    if bad:
-        return "The name can't contain " + " ".join(repr(c) for c in bad) + "."
-    if new.upper() in {(cbm_command_name(n) or n.upper()) for n in existing}:
-        return f'"{new.upper()}" is already on the disk.'
-    return None
-
-
-def dir_drive_error(raw):
-    """(header, status note) when `cbmctrl dir` gave a drive error instead of a listing, else
-    None. The note is added to the status bar's text (Antti, 2026-12-02: keep the bus status
-    and drive model there).
-
-    No disk (or the lever open) on a 1541 answers 74,DRIVE NOT READY, and 21,READ ERROR
-    after an `I` (the log at start-up, 2026-12-02); a 1541 can't sense a disk, so an
-    unformatted or badly damaged one says the same. Other codes (20, 22, 23, 27, 29) mean
-    a disk is there but its directory track doesn't read. A listing with a header is never
-    an error here, even with a status line after it."""
-    if parse_cbm_dir(raw)[0] or parse_cbm_dir(raw)[2]:
-        return None
-    m = re.search(r"^\s*(\d\d),\s*([^,]*),(\d+),(\d+)\s*$", raw, re.M)
-    if not m or int(m.group(1)) < 20:
-        return None
-    code, text, t, s = m.group(1), m.group(2).strip().upper(), m.group(3), m.group(4)
-    if code in ("74", "21"):
-        return "no readable disk", f"No disk in drive {DRIVE} (or one it can't read)."
-    return (f"directory unreadable ({code})",
-            f"Drive {DRIVE}: the directory can't be read ({code},{text},{t},{s}).")
-
-
-def parse_cbm_dir(raw):
-    lines = raw.splitlines()
-    entries, disk_name, disk_id, blocks_free = [], "", "", None
-    for line in lines:
-        # Header: name, then ID and DOS type; some disks show a single field there
-        # (the Lykia disk: `0 ."- lykia - c64   " 2022`), so the second one is optional.
-        m = re.match(r'\s*\d+\s+\."(.+?)"\s+(\S+)(?:\s+(\S+))?', line)
-        if m:
-            disk_name = m.group(1).strip()
-            disk_id   = " ".join(g for g in m.group(2, 3) if g)
-            continue
-        m = re.match(r'\s*(\d+)\s+"(.+?)"\s+(\S+)', line)
-        if m:
-            entries.append((int(m.group(1)), m.group(2).strip(), m.group(3).strip()))
-            continue
-        m = re.match(r'\s*(\d+)\s+blocks free', line)
-        if m:
-            blocks_free = int(m.group(1))
-    return disk_name, disk_id, entries, blocks_free
-
-
-_OPENCBM_FAILURE = re.compile(
-    r'\[Fatal\]|error status|error (reading|writing)|FILE NOT FOUND', re.I)
-
-def _opencbm_error(output):
-    """The failure lines in cbmread/cbmwrite output, or None. Both tools can exit 0 on a
-    failed transfer and only print a [Warning] (tested 2026-11-25: cbmread on a file whose
-    chain reaches track 36 gave '67,ILLEGAL TRACK OR SECTOR,36,00', exit 0, no file).
-    Not every [Warning] is a failure: 'could not identify drive, using no turbo' (seen
-    right after a drive power cycle) still transfers the file."""
-    bad = [l.strip() for l in (output or "").splitlines() if _OPENCBM_FAILURE.search(l)]
-    return " / ".join(bad) or None
-
-
-def type_char(ftype):
-    """The DOS type letter for a listing type ("prg", "SEQ", "*seq", "usr<"), or None."""
-    return {"PRG": "p", "SEQ": "s", "USR": "u", "REL": "r"}.get(ftype.strip("*<").upper())
-
-
-def cbm_read_file(drive, cbm_name, dest_dir, proc_store=None, ftype=None):
-    """Read a single file from CBM drive into dest_dir. Returns error string or None.
-    Success means: no failure line in cbmread's output, and the file it names exists.
-    Pass the listing's ftype: cbmread opens a plain name as PRG, so a SEQ or USR file
-    fails with 64 FILE TYPE MISMATCH unless the name carries its type ("name,s"; tested
-    2026-11-25, drive 9). The local file then gets .seq/.usr, which cbmwrite reads back
-    as the type. A stalled read is stopped and tried once more (stream_retrying), after
-    deleting the half-read local file by its exact name."""
-    t = type_char(ftype) if ftype else None
-    arg = f"{cbm_name},{t}" if t in ("p", "s", "u") else cbm_name
-    out = []
-
-    def _partial():
-        m = re.search(r'-> (.+?)\s*$', "".join(out), re.M)
-        if m:
-            p = os.path.join(dest_dir, m.group(1))
-            if os.path.isfile(p):
-                os.remove(p)
-        out.clear()
-    try:
-        rc = stream_retrying(["cbmread", drive, arg], out.append, proc_store, cwd=dest_dir,
-                             before_retry=_partial)
-    except Exception as e:
-        return str(e)
-    text = "".join(out)
-    if rc == STALLED:
-        _partial()
-        return f"cbmread made no progress for {STALL_AFTER} s, twice, and was stopped"
-    err = _opencbm_error(text)
-    if err:
-        return err
-    if rc != 0:
-        return text.strip() or f"cbmread returned {rc}"
-    m = re.search(r'-> (.+?)\s*$', text, re.M)
-    if not m or not os.path.isfile(os.path.join(dest_dir, m.group(1))):
-        return "cbmread reported success but wrote no file"
-    return None
-
-
-WRITE_TYPES = {".prg": "P", ".seq": "S", ".usr": "U"}
-
-
-def cbm_write_file(drive, local_path, cbm_name=None, proc_store=None):
-    """Write a local file to CBM drive, optionally with a specific CBM filename. The file
-    type is passed explicitly (-f) from the local name's extension: cbmwrite itself cuts
-    the name to 16 characters before reading the extension, so "012-userdata2.usr" (17)
-    became a PRG (1541, 2026-11-26; opencbm-tools.md)."""
-    ftype = WRITE_TYPES.get(os.path.splitext(local_path)[1].lower())
-    cmd = (["cbmwrite"] + (["-f", ftype] if ftype else []) + (["-o", cbm_name] if cbm_name else [])
-           + [drive, local_path])
-    out = []
-    try:
-        rc = stream_cmd(cmd, out.append, proc_store)       # no retry: see stream_retrying
-    except Exception as e:
-        return str(e)
-    text = "".join(out)
-    if rc == STALLED:
-        return (f"cbmwrite made no progress for {STALL_AFTER} s and was stopped. The disk may "
-                "now hold a half-written file, listed with * before its type: don't scratch "
-                "it, validate the disk instead")
-    err = _opencbm_error(text)
-    if err:
-        return err
-    if rc != 0:
-        return text.strip() or f"cbmwrite returned {rc}"
-    return None
 
 
 def _fmt_size(n):
@@ -2534,11 +1661,11 @@ class CbmDirPane(ttk.Frame):
     def copy_selected(self):
         """⌘C (and ⇧⌘C: a file on the drive has no Mac path): the selected names as shown,
         upper case as on a Commodore; one per line."""
-        _copy_to_clipboard(self, [cbm_display(self._entries[i][1]) for i in self.lb.curselection()],
+        _copy_to_clipboard(self, [cbm.cbm_display(self._entries[i][1]) for i in self.lb.curselection()],
                            "names")
 
     def _build(self):
-        self._hdr = tk.StringVar(value=f"{DRIVE}:  (not refreshed)")
+        self._hdr = tk.StringVar(value=f"{cbm.DRIVE}:  (not refreshed)")
         self.no_disk = False            # the last listing said "no readable disk" (74/21)
         self.problem = None             # the header text when the last listing was a drive error
         self.disk_name = ""
@@ -2570,7 +1697,7 @@ class CbmDirPane(ttk.Frame):
         drive_menu.add_command(label="Reset",   command=lambda: self.event_generate("<<ResetRequest>>"))
         drive_btn["menu"] = drive_menu
         self._drive_menu = drive_menu
-        self.drive_var   = tk.StringVar(value=DRIVE)
+        self.drive_var   = tk.StringVar(value=cbm.DRIVE)
         self._drive_btn  = drive_btn
         self.set_drives([])
         drive_btn.pack(side="right", padx=4, pady=2)
@@ -2644,8 +1771,8 @@ class CbmDirPane(ttk.Frame):
             m.add_radiobutton(label=f"Use drive {unit}: {model}", value=unit,
                               variable=self.drive_var,
                               command=lambda: self.event_generate("<<DriveSelected>>"))
-        self.drive_var.set(DRIVE)
-        self._drive_btn.configure(text=f"Drive {DRIVE}")
+        self.drive_var.set(cbm.DRIVE)
+        self._drive_btn.configure(text=f"Drive {cbm.DRIVE}")
 
     def _apply_dir(self, raw):
         """Apply a raw cbm_dir result to the UI. Must be called on the main thread.
@@ -2653,7 +1780,7 @@ class CbmDirPane(ttk.Frame):
         app = self.winfo_toplevel()
         if hasattr(app, "_watch_listed"):
             app.after(0, lambda: app._watch_listed(raw))
-        problem = None if raw.startswith("Error") else dir_drive_error(raw)
+        problem = None if raw.startswith("Error") else cbm.dir_drive_error(raw)
         if problem:
             # No disk, or no directory to show (Antti, 2026-12-02): say so in place of the
             # name and ID, not as an empty ""; the status bar keeps what it said (the bus,
@@ -2661,7 +1788,7 @@ class CbmDirPane(ttk.Frame):
             self.disk_name, self.disk_id, self._entries = "", "", []
             self.no_disk = problem[0] == "no readable disk"
             self.problem = problem[0]
-            self._hdr.set(f"{DRIVE}:  {problem[0]}")
+            self._hdr.set(f"{cbm.DRIVE}:  {problem[0]}")
             self.lb.delete(0, tk.END)
             self._status.set("")
             self._sel_status.set("")
@@ -2671,21 +1798,21 @@ class CbmDirPane(ttk.Frame):
             return True
         if raw.startswith("Error"):
             app = self.winfo_toplevel()
-            no_answer = raw == NO_DRIVE or raw.startswith(f"Error: drive {DRIVE} doesn't answer")
-            self._hdr.set(f"{DRIVE}:  no answer" if no_answer else f"{DRIVE}:  error")
+            no_answer = raw == cbm.NO_DRIVE or raw.startswith(f"Error: drive {cbm.DRIVE} doesn't answer")
+            self._hdr.set(f"{cbm.DRIVE}:  no answer" if no_answer else f"{cbm.DRIVE}:  error")
             self._status.set("")
             self._sel_status.set("")
             app._set_status(raw[len("Error: "):])
-            if raw == NO_DRIVE:
+            if raw == cbm.NO_DRIVE:
                 app._have_drives = False     # the dot turns grey at the end of the refresh
             return True
         self.no_disk, self.problem = False, None
-        disk_name, disk_id, entries, blocks_free = parse_cbm_dir(raw)
+        disk_name, disk_id, entries, blocks_free = cbm.parse_cbm_dir(raw)
         self.disk_name = disk_name     # last disk name read; the header text can say "refreshing…"
         # The ID alone: its two characters, without the DOS type. Not split(): the Lykia disk
         # lists it as one field, "2022", and Undo looked for a backup of ID 2022 (2026-12-08).
         self.disk_id = disk_id[:2] if disk_id else ""
-        self._hdr.set(f'{DRIVE}:  "{cbm_display(disk_name)}"  {cbm_display(disk_id)}')
+        self._hdr.set(f'{cbm.DRIVE}:  "{cbm.cbm_display(disk_name)}"  {cbm.cbm_display(disk_id)}')
         if blocks_free is not None:
             kb_free = blocks_free * 254 // 1024
             self._status.set(f"{len(entries)} files  ·  {blocks_free} blocks ({kb_free} kB) free")
@@ -2694,8 +1821,8 @@ class CbmDirPane(ttk.Frame):
         self._entries = entries
         self.lb.delete(0, tk.END)
         for blk, name, ftype in entries:
-            quoted = f'"{cbm_display(name)}"'
-            self.lb.insert(tk.END, f"  {blk:>4}  {quoted:<18}  {cbm_display(ftype)}")
+            quoted = f'"{cbm.cbm_display(name)}"'
+            self.lb.insert(tk.END, f"  {blk:>4}  {quoted:<18}  {cbm.cbm_display(ftype)}")
         self._sel_status.set("")
 
     def refresh(self):
@@ -2703,13 +1830,13 @@ class CbmDirPane(ttk.Frame):
         if app._ops:                    # the bus is busy: refresh when it's free
             app._refresh_pending = True
             return
-        self._hdr.set(f"{DRIVE}:  refreshing…")
+        self._hdr.set(f"{cbm.DRIVE}:  refreshing…")
         self.lb.delete(0, tk.END)
         self._status.set("")
         self._entries = []
 
         def _run():
-            raw = cbm_dir(DRIVE)
+            raw = cbm.cbm_dir(cbm.DRIVE)
             self.after(0, lambda: self._apply_dir(raw))
 
         app._start_op("Refreshing", _run)
@@ -2752,9 +1879,8 @@ class DiskMasher(tk.Tk):
         self._op_label = ""
         self._have_drives = False       # set by detect and Cancel's bus check
         self._multi_drives = False      # the last detect found more than one drive
-        self._stalls_at_start = STALL_COUNT
-        global STALL_HOOK               # a stalled tool's retry shows in the status bar at once
-        STALL_HOOK = lambda msg: self.after(0, lambda: self._set_status(msg))
+        self._stalls_at_start = cbm.STALL_COUNT
+        cbm.STALL_HOOK = lambda msg: self.after(0, lambda: self._set_status(msg))
         self._refresh_pending = False
         # Disk change detection: a poll every DISK_WATCH_EVERY ms while the bus is idle. It
         # isn't an operation (no busy dot, menus stay usable); it holds _bus_lock for its
@@ -2762,10 +1888,10 @@ class DiskMasher(tk.Tk):
         self._bus_lock = threading.Lock()
         self._watch_busy = False
         self._watch_quiet = False       # a change was seen: quiet until the next listing
-        self._watch_resets = RESET_COUNT    # resets sent up to the last listing
+        self._watch_resets = cbm.RESET_COUNT    # resets sent up to the last listing
         self._watch_fails = 0           # failed reads in a row
         self._watch_paused = False      # the drive stopped answering: no polls until a listing
-        self.after(DISK_WATCH_EVERY, self._watch_disk)
+        self.after(cbm.DISK_WATCH_EVERY, self._watch_disk)
         self.geometry("1100x660+120+80")
         self.minsize(750, 420)
         self._build_toolbar()
@@ -2888,14 +2014,13 @@ class DiskMasher(tk.Tk):
         dlg.protocol("WM_DELETE_WINDOW", ok)
 
     def _restore_prefs(self):
-        global DRIVE
         cfg = common._load_prefs()
         unit = cfg.get("drive", "unit", fallback="").strip()
         if unit.isdigit() and 4 <= int(unit) <= 30:
-            DRIVE = unit
-            self.cbm_pane.drive_var.set(DRIVE)
-            self.cbm_pane._drive_btn.configure(text=f"Drive {DRIVE}")
-            self.cbm_pane._hdr.set(f"{DRIVE}:  (not refreshed)")
+            cbm.DRIVE = unit
+            self.cbm_pane.drive_var.set(cbm.DRIVE)
+            self.cbm_pane._drive_btn.configure(text=f"Drive {cbm.DRIVE}")
+            self.cbm_pane._hdr.set(f"{cbm.DRIVE}:  (not refreshed)")
         if "window" in cfg:
             geo = cfg["window"].get("geometry")
             if geo:
@@ -3029,7 +2154,7 @@ class DiskMasher(tk.Tk):
         if self._ops == 1:
             self._op_started = time.monotonic()     # the raw error view shows errors since
             self._op_label = label
-            self._stalls_at_start = STALL_COUNT
+            self._stalls_at_start = cbm.STALL_COUNT
             self._show_busy(True)
         if local:
             self._local_ops += 1
@@ -3041,7 +2166,7 @@ class DiskMasher(tk.Tk):
                 with self._bus_lock:        # a disk-change poll may be reading: let it finish
                     pass
                 if fresh:
-                    reset_and_settle()
+                    cbm.reset_and_settle()
                 target()
             finally:
                 self.after(0, lambda: self._end_op(local))
@@ -3051,13 +2176,13 @@ class DiskMasher(tk.Tk):
         """Disk change detection, on the Tk thread every DISK_WATCH_EVERY ms: when the bus is
         idle and the drive is a 1541 or 1570, read WPSW and the sensor in a thread (quietly),
         then act on disk_watch_step's answer."""
-        self.after(DISK_WATCH_EVERY, self._watch_disk)
-        model = getattr(self.cbm_pane, "models", {}).get(DRIVE, "")
+        self.after(cbm.DISK_WATCH_EVERY, self._watch_disk)
+        model = getattr(self.cbm_pane, "models", {}).get(cbm.DRIVE, "")
         if (self._watch_busy or self._ops or self._refresh_pending or not self._have_drives
-                or self._watch_paused or model not in DISK_WATCH_MODELS):
+                or self._watch_paused or model not in cbm.DISK_WATCH_MODELS):
             return
         self._watch_busy = True
-        drive = DRIVE
+        drive = cbm.DRIVE
 
         resets = self._watch_resets
 
@@ -3066,9 +2191,9 @@ class DiskMasher(tk.Tk):
             try:
                 with self._bus_lock:
                     if not self._ops:
-                        flags = read_disk_flags(drive)
+                        flags = cbm.read_disk_flags(drive)
                         failed = flags is None
-                        if flags and flags[0] and RESET_COUNT != resets:
+                        if flags and flags[0] and cbm.RESET_COUNT != resets:
                             # Set by our own reset, not a disk. With a disk in, ignored until
                             # the next listing, never cleared: the DOS forgets the disk ID at a
                             # reset (00 00) and learns it from the BAM on its next command,
@@ -3078,9 +2203,9 @@ class DiskMasher(tk.Tk):
                             # clear it and listen again: otherwise an insertion after an
                             # operation that ended without a listing went unseen (2026-12-08,
                             # Write image's format refused on an empty drive).
-                            if drive in _NO_DISK:
-                                clear_disk_flag(drive)
-                                self.after(0, lambda: setattr(self, "_watch_resets", RESET_COUNT))
+                            if drive in cbm._NO_DISK:
+                                cbm.clear_disk_flag(drive)
+                                self.after(0, lambda: setattr(self, "_watch_resets", cbm.RESET_COUNT))
                             flags = None
             finally:
                 self.after(0, lambda: self._watch_result(drive, flags, failed))
@@ -3089,22 +2214,22 @@ class DiskMasher(tk.Tk):
     def _watch_result(self, drive, flags, failed=False):
         self._watch_busy = False
         self._watch_fails = self._watch_fails + 1 if failed else 0
-        if self._watch_fails >= DISK_WATCH_FAILS and not self._ops:
+        if self._watch_fails >= cbm.DISK_WATCH_FAILS and not self._ops:
             # 2026-12-04: the xum1541 went away with the app running, and the poll logged
             # "no xum1541 device found" for 11 hours (2,912 lines; the log rotated).
             self._watch_paused = True
             self._have_drives = False               # the dot turns grey
             self._show_busy(False)
-            self.cbm_pane._hdr.set(f"{DRIVE}:  no answer")
-            common.log_event(f"--- drive {DRIVE} stopped answering: disk-change watch paused")
-            self._set_status(f"Drive {DRIVE} stopped answering (USB or power?). "
+            self.cbm_pane._hdr.set(f"{cbm.DRIVE}:  no answer")
+            common.log_event(f"--- drive {cbm.DRIVE} stopped answering: disk-change watch paused")
+            self._set_status(f"Drive {cbm.DRIVE} stopped answering (USB or power?). "
                              "Drive → Reset when it's back.")
             return
-        if flags is None or drive != DRIVE or self._ops or self._watch_quiet or not flags[0]:
+        if flags is None or drive != cbm.DRIVE or self._ops or self._watch_quiet or not flags[0]:
             return
         self._watch_quiet = True
-        self.cbm_pane._hdr.set(f"{DRIVE}:  disk changed")
-        common.log_event(f"--- disk change seen on drive {DRIVE}")
+        self.cbm_pane._hdr.set(f"{cbm.DRIVE}:  disk changed")
+        common.log_event(f"--- disk change seen on drive {cbm.DRIVE}")
         self._disk_change_dialog()
 
     def _disk_change_dialog(self):
@@ -3115,7 +2240,7 @@ class DiskMasher(tk.Tk):
         dlg.resizable(False, False)
         dlg.transient(self)
         ttk.Label(dlg, padding=(16, 14, 16, 6), justify="left",
-                  text=f"Disk change detected in drive {DRIVE}.\n\n"
+                  text=f"Disk change detected in drive {cbm.DRIVE}.\n\n"
                        "Close the lever, then OK to read the directory.").pack()
         ok = ttk.Button(dlg, text="OK", default="active")
         ok.pack(pady=(4, 12))
@@ -3126,7 +2251,7 @@ class DiskMasher(tk.Tk):
 
         def later():
             dlg.destroy()
-            self._set_status(f"Disk changed in drive {DRIVE}: Drive → Refresh when it's in.")
+            self._set_status(f"Disk changed in drive {cbm.DRIVE}: Drive → Refresh when it's in.")
         ok.configure(command=read)
         for key in ("<Return>", "<KP_Enter>", "<space>"):
             dlg.bind(key, lambda e: read())
@@ -3143,12 +2268,12 @@ class DiskMasher(tk.Tk):
             return
 
         def run():
-            raw = cbm_dir(DRIVE)
+            raw = cbm.cbm_dir(cbm.DRIVE)
 
             def done():
                 self._set_status("")
                 if not self.cbm_pane._apply_dir(raw):   # it says itself when there's no disk
-                    self._set_status(f"Disk changed in drive {DRIVE}: listed.")
+                    self._set_status(f"Disk changed in drive {cbm.DRIVE}: listed.")
             self.after(0, done)
         self._start_op("Refreshing", run)
 
@@ -3157,16 +2282,16 @@ class DiskMasher(tk.Tk):
         readable disk the DOS couldn't read a BAM, so WPSW stays set and would hide the next
         insertion: clear it (safe then, see clear_disk_flag)."""
         self._watch_quiet = False
-        self._watch_resets = RESET_COUNT
+        self._watch_resets = cbm.RESET_COUNT
         if self._watch_paused and not raw.startswith("Error"):
             self._watch_paused, self._watch_fails = False, 0       # the drive answers again
             self._have_drives = True
             if not self._ops:
                 self._show_busy(False)
-        model = getattr(self.cbm_pane, "models", {}).get(DRIVE, "")
-        if model in DISK_WATCH_MODELS and (raw.startswith("Error") or dir_drive_error(raw)) \
-                and raw not in (NO_DRIVE,) and not raw.startswith(f"Error: drive {DRIVE} doesn't answer"):
-            self._start_op("Clearing the disk-change flag", lambda: clear_disk_flag(DRIVE))
+        model = getattr(self.cbm_pane, "models", {}).get(cbm.DRIVE, "")
+        if model in cbm.DISK_WATCH_MODELS and (raw.startswith("Error") or cbm.dir_drive_error(raw)) \
+                and raw not in (cbm.NO_DRIVE,) and not raw.startswith(f"Error: drive {cbm.DRIVE} doesn't answer"):
+            self._start_op("Clearing the disk-change flag", lambda: cbm.clear_disk_flag(cbm.DRIVE))
 
     def _end_op(self, local=False):
         if local:
@@ -3177,7 +2302,7 @@ class DiskMasher(tk.Tk):
         if self._ops == 0:
             self._show_busy(False)
             # A stall during the operation is never hidden, even when the retry worked.
-            stalls = STALL_COUNT - getattr(self, "_stalls_at_start", STALL_COUNT)
+            stalls = cbm.STALL_COUNT - getattr(self, "_stalls_at_start", cbm.STALL_COUNT)
             if stalls:
                 self._set_status(f"{stalls} stall{'s' if stalls > 1 else ''} (see the log) · "
                                  + self._sv.get().rstrip())
@@ -3393,7 +2518,7 @@ class DiskMasher(tk.Tk):
         self._set_status("Cancelling — stopping transfer…")
 
         def _run():
-            _stop_proc(proc_store[0])
+            cbm._stop_proc(proc_store[0])
             self.after(0, lambda: self._set_status("Cancelled — resetting bus…"))
             self._reset_and_check("Cancelled")
 
@@ -3404,18 +2529,18 @@ class DiskMasher(tk.Tk):
         the bus), a settle pause, and a `cbmctrl detect` probe that tells three outcomes
         apart: drives answer (refresh, which recovers a 74 head), the xum1541 doesn't answer
         (replug USB), or no drive answers (power, cable). `what` starts the status text."""
-        _run_bounded(["cbmctrl", "reset"], 5)
-        _NO_DISK.clear()        # Drive → Reset: the next 74 gets one recovery again
+        cbm._run_bounded(["cbmctrl", "reset"], 5)
+        cbm._NO_DISK.clear()        # Drive → Reset: the next 74 gets one recovery again
         time.sleep(2)   # drives run their power-on init after a reset
-        r = _run_bounded(["cbmctrl", "detect"], 5)
+        r = cbm._run_bounded(["cbmctrl", "detect"], 5)
         # LIBUSB_ERROR_ACCESS: another opencbm program still holds the adapter (a worker's
         # last command finishing), not "no drive" (2026-12-02: a Cancel reported a missing
         # 1541 while a track read ran out). Wait for it, up to 10 s.
         deadline = time.monotonic() + 10
         while r is not None and "LIBUSB_ERROR_ACCESS" in (r[1] or "") and time.monotonic() < deadline:
             time.sleep(1)
-            r = _run_bounded(["cbmctrl", "detect"], 5)
-        drives = parse_detect(r[1]) if r is not None and r[0] == 0 else []
+            r = cbm._run_bounded(["cbmctrl", "detect"], 5)
+        drives = cbm.parse_detect(r[1]) if r is not None and r[0] == 0 else []
         self._have_drives = bool(drives)        # the dot turns grey without drives
         if drives:
             found = ", ".join(f"{dev}: {model}" for dev, model in drives)
@@ -3450,10 +2575,10 @@ class DiskMasher(tk.Tk):
         self._set_status("Detecting drives…")
         close = self._make_spinner("Detecting drives…")
         def _run():
-            result = cbm_detect()
+            result = cbm.cbm_detect()
             def _done():
                 close()
-                drives = parse_detect(result) if not result.startswith("Error:") else []
+                drives = cbm.parse_detect(result) if not result.startswith("Error:") else []
                 self.cbm_pane.set_drives(drives)
                 self._have_drives = bool(drives)
                 if not result:
@@ -3464,14 +2589,14 @@ class DiskMasher(tk.Tk):
                     found = ", ".join(f"{u}: {m}" for u, m in drives)
                     units = [u for u, _ in drives]
                     self._multi_drives = len(drives) > 1
-                    if units and DRIVE not in units and self._select_drive(units[0], refresh=False,
+                    if units and cbm.DRIVE not in units and self._select_drive(units[0], refresh=False,
                                                                            by_detect=True):
                         self._set_status(f"Detected {found}. Drive {units[0]} selected "
                                          f"(no drive answers at the previous one)."
-                                         + (MULTI_DRIVE_NOTE if self._multi_drives else ""))
+                                         + (cbm.MULTI_DRIVE_NOTE if self._multi_drives else ""))
                     else:
-                        self._set_status(f"Detected {found}. Using drive {DRIVE}."
-                                         + (MULTI_DRIVE_NOTE if self._multi_drives else ""))
+                        self._set_status(f"Detected {found}. Using drive {cbm.DRIVE}."
+                                         + (cbm.MULTI_DRIVE_NOTE if self._multi_drives else ""))
                 if on_done:
                     on_done()
             self.after(0, _done)
@@ -3484,44 +2609,43 @@ class DiskMasher(tk.Tk):
         count is ignored (2026-11-26: with drive 9 off, Detect found only 8 and refused to
         switch to it "while an operation runs", the Detect itself). Finished progress
         windows are closed rather than blocking. Returns True if switched."""
-        global DRIVE
         unit = str(unit)
-        if unit == DRIVE:
+        if unit == cbm.DRIVE:
             return True
         self._close_stale()
         busy = (self._ops and not by_detect) or [
             w for w in self.winfo_children() if isinstance(w, tk.Toplevel) and w.winfo_exists()]
         if busy:
-            self.cbm_pane.drive_var.set(DRIVE)
+            self.cbm_pane.drive_var.set(cbm.DRIVE)
             messagebox.showinfo("Drive in use",
                 "Close the open operation window first, then switch drives.")
             return False
-        DRIVE = unit
-        self.cbm_pane.drive_var.set(DRIVE)
-        self.cbm_pane._drive_btn.configure(text=f"Drive {DRIVE}")
+        cbm.DRIVE = unit
+        self.cbm_pane.drive_var.set(cbm.DRIVE)
+        self.cbm_pane._drive_btn.configure(text=f"Drive {cbm.DRIVE}")
         self.cbm_pane.disk_name = ""
-        self.cbm_pane._hdr.set(f"{DRIVE}:  (not refreshed)")
+        self.cbm_pane._hdr.set(f"{cbm.DRIVE}:  (not refreshed)")
         cfg = common._load_prefs()
-        cfg["drive"] = {"unit": DRIVE}
+        cfg["drive"] = {"unit": cbm.DRIVE}
         common._save_prefs(cfg)
         if refresh:
-            self._set_status(f"Using drive {DRIVE}.")
+            self._set_status(f"Using drive {cbm.DRIVE}.")
             self.cbm_pane.refresh()
         return True
 
     def _refresh_cbm(self):
         self._set_status("Refreshing…")
         close = self._make_spinner("Refreshing…")
-        self.cbm_pane._hdr.set(f"{DRIVE}:  refreshing…")
+        self.cbm_pane._hdr.set(f"{cbm.DRIVE}:  refreshing…")
         self.cbm_pane.lb.delete(0, tk.END)
         self.cbm_pane._status.set("")
         self.cbm_pane._entries = []
         def _run():
-            raw = cbm_dir(DRIVE)
+            raw = cbm.cbm_dir(cbm.DRIVE)
             def _done():
                 close()
                 if not raw.startswith("Error"):     # else _apply_dir says what's wrong
-                    self._set_status("Refreshed." + (MULTI_DRIVE_NOTE if self._multi_drives else ""))
+                    self._set_status("Refreshed." + (cbm.MULTI_DRIVE_NOTE if self._multi_drives else ""))
                 self.cbm_pane._apply_dir(raw)           # adds "No disk…" when there's none
             self.after(0, _done)
         self._start_op('Refreshing', _run)
@@ -3541,12 +2665,12 @@ class DiskMasher(tk.Tk):
         dlg.grab_set()
         _take_focus(dlg)
         ttk.Label(dlg, padding=(14, 12, 14, 4), justify="left",
-                  text=f'Drive {DRIVE}, disk "{cbm_display(old)}" {cbm_display(self.cbm_pane.disk_id)}.\n'
+                  text=f'Drive {cbm.DRIVE}, disk "{cbm.cbm_display(old)}" {cbm.cbm_display(self.cbm_pane.disk_id)}.\n'
                        "Only the name changes, in one sector; files and the ID stay as they are\n"
                        "(the ID is in every sector's header, which only Format writes).").grid(
             row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(dlg, text="New name:").grid(row=1, column=0, sticky="e", padx=(14, 4), pady=6)
-        var = tk.StringVar(value=cbm_display(old))
+        var = tk.StringVar(value=cbm.cbm_display(old))
         ent = ttk.Entry(dlg, textvariable=var, width=20)
         ent.grid(row=1, column=1, sticky="w", padx=(0, 14))
         ent.select_range(0, tk.END)
@@ -3602,23 +2726,23 @@ class DiskMasher(tk.Tk):
                               _petscii_key(self.cbm_pane.disk_id.encode("latin-1", "replace")))
         if not b:
             messagebox.showinfo("Undo", "There is no Sort, FB-ify or Make first of this disk to undo"
-                                + (f' ("{cbm_display(name)}").' if name else "."), parent=self)
+                                + (f' ("{cbm.cbm_display(name)}").' if name else "."), parent=self)
             return
         if b.get("op") == "undo":
-            messagebox.showinfo("Undo", f'The last change to "{cbm_display(name)}" was already undone '
+            messagebox.showinfo("Undo", f'The last change to "{cbm.cbm_display(name)}" was already undone '
                                 f"({b.get('made')}). Undo goes back one step only.", parent=self)
             return
         changed = listing_differences(self.cbm_pane._entries, b)
         if changed:
             # Said before asking (Antti, 2026-12-01). The worker's check on the drive, start
             # sectors included, still runs; the listing can't show those.
-            messagebox.showinfo("Undo", f'Undo isn\'t possible: "{cbm_display(name)}" has changed since '
+            messagebox.showinfo("Undo", f'Undo isn\'t possible: "{cbm.cbm_display(name)}" has changed since '
                                 f"its last {describe_op(b)} ({b.get('made')}): {changed}.\n\nUndoing now "
                                 "would bring back an old directory over sectors other files use.",
                                 parent=self)
             return
         if not messagebox.askyesno("Undo",
-                f'Undo the last change to "{cbm_display(name)}" on drive {DRIVE}?\n\n'
+                f'Undo the last change to "{cbm.cbm_display(name)}" on drive {cbm.DRIVE}?\n\n'
                 + describe_backup(b) + "\n\nThis works only if the disk's files are as that change "
                 "left them; otherwise nothing is done.", parent=self):
             return
@@ -3659,22 +2783,22 @@ class DiskMasher(tk.Tk):
         listing = self.cbm_pane._entries[:]
         blocks, name, ftype = listing[index]
         if index == 0:
-            messagebox.showinfo("Make first", f'"{cbm_display(name)}" is already the first file.')
+            messagebox.showinfo("Make first", f'"{cbm.cbm_display(name)}" is already the first file.')
             return
         if ftype.lower().rstrip("<") != "prg":       # "prg<" is locked: fine; "*prg" isn't
             messagebox.showinfo("Make first",
-                f'"{cbm_display(name)}" is a {cbm_display(ftype)} file. LOAD"*" loads programs: pick a PRG.')
+                f'"{cbm.cbm_display(name)}" is a {cbm.cbm_display(ftype)} file. LOAD"*" loads programs: pick a PRG.')
             return
         if not messagebox.askyesno("Make first",
-                f'Move "{cbm_display(name)}" to the first directory slot on drive {DRIVE}?\n\n'
+                f'Move "{cbm.cbm_display(name)}" to the first directory slot on drive {cbm.DRIVE}?\n\n'
                 'After a drive reset or power-on, LOAD"*",8 (or ,8,1) then loads it. The other '
                 "files keep their order. Only the directory is rewritten; the original is saved "
                 "to a backup first.", parent=self):
             return
 
         set_msg, close, cancel_event, proc_store = self._make_task_dialog(
-            "Make first", f'Moving "{cbm_display(name)}" to the first slot…')
-        self._set_status(f'Moving "{cbm_display(name)}" to the first directory slot…')
+            "Make first", f'Moving "{cbm.cbm_display(name)}" to the first slot…')
+        self._set_status(f'Moving "{cbm.cbm_display(name)}" to the first directory slot…')
 
         def run():
             ok, msg, backup = move_to_first_slot(
@@ -3708,48 +2832,48 @@ class DiskMasher(tk.Tk):
             return
         listing = self.cbm_pane._entries[:]
         blocks, name, ftype = listing[sel[0]]
-        old = cbm_command_name(name)
+        old = cbm.cbm_command_name(name)
         if old is None:
-            messagebox.showerror(verb, f'"{cbm_display(name)}" contains graphics or special '
+            messagebox.showerror(verb, f'"{cbm.cbm_display(name)}" contains graphics or special '
                                  "characters that can't be typed into a drive command reliably.")
             return
         if copy:
-            if type_char(ftype) not in ("p", "s", "u") or ftype.startswith("*"):
+            if cbm.type_char(ftype) not in ("p", "s", "u") or ftype.startswith("*"):
                 messagebox.showerror(verb, f"Only closed PRG, SEQ and USR files can be copied "
-                                           f"(this one is {cbm_display(ftype)}).")
+                                           f"(this one is {cbm.cbm_display(ftype)}).")
                 return
             free = self.cbm_pane.blocks_free()
             if free is not None and blocks > free:
                 messagebox.showerror(verb, f"Not enough room: the copy needs {blocks} blocks, "
                                            f"{free} are free.")
                 return
-        new = cbm_display(name) if not copy else ""
+        new = cbm.cbm_display(name) if not copy else ""
         while True:
             new = simpledialog.askstring(
                 verb, f'{"New name for" if not copy else "Name for the copy of"} '
-                      f'"{cbm_display(name)}":', initialvalue=new, parent=self)
+                      f'"{cbm.cbm_display(name)}":', initialvalue=new, parent=self)
             if new is None:
                 return
             new = new.rstrip()
-            problem = new_name_problem(new, [n for _, n, _ in listing])
+            problem = cbm.new_name_problem(new, [n for _, n, _ in listing])
             if not problem:
                 break
             messagebox.showerror(verb, problem, parent=self)
         new = new.upper()
         cmd = f"{'C' if copy else 'R'}0:{new}={old}"
-        what = f'"{cbm_display(name)}" → "{new}"'
+        what = f'"{cbm.cbm_display(name)}" → "{new}"'
         close = self._make_spinner(f"Copying {what}…" if copy else f"Renaming {what}…")
         self._set_status(f"{'Copying' if copy else 'Renaming'} {what}…")
 
         def run():
-            common.log_event(f"--- {verb} {what} on drive {DRIVE}")
-            r = _run_bounded(["cbmctrl", "command", DRIVE, cmd], 10)
+            common.log_event(f"--- {verb} {what} on drive {cbm.DRIVE}")
+            r = cbm._run_bounded(["cbmctrl", "command", cbm.DRIVE, cmd], 10)
             # The drive answers once it's done; a copy of a long file takes a while.
-            code, st = drive_status(timeout=600 if copy else 60) if r and r[0] == 0 \
+            code, st = cbm.drive_status(timeout=600 if copy else 60) if r and r[0] == 0 \
                 else (None, (r[1].strip() if r else "cbmctrl command didn't answer"))
             # After a C (and maybe R) command, cbmwrite failed with 71,DIR ERROR,01,04 until
             # a bus reset; I wasn't enough (2026-11-26, drive 9, 1571). The disk's BAM was fine.
-            reset_and_settle()
+            cbm.reset_and_settle()
 
             def done():
                 close()
@@ -3769,7 +2893,7 @@ class DiskMasher(tk.Tk):
             messagebox.showinfo("Scratch", "Select one or more files in the right pane first.")
             return
         names = [name for _, name, _ in entries]
-        odd = [cbm_display(n) for n in names if cbm_command_name(n) is None]
+        odd = [cbm.cbm_display(n) for n in names if cbm.cbm_command_name(n) is None]
         if odd:
             messagebox.showerror("Scratch",
                 "These names contain graphics or special characters that can't be typed into "
@@ -3777,8 +2901,8 @@ class DiskMasher(tk.Tk):
             return
         confirm = messagebox.askyesno(
             "Scratch files",
-            f"Scratch {len(names)} file{'s' if len(names) > 1 else ''} from drive {DRIVE}?\n\n"
-            + "\n".join(cbm_display(n) for n in names))
+            f"Scratch {len(names)} file{'s' if len(names) > 1 else ''} from drive {cbm.DRIVE}?\n\n"
+            + "\n".join(cbm.cbm_display(n) for n in names))
         if not confirm:
             return
 
@@ -3793,24 +2917,24 @@ class DiskMasher(tk.Tk):
             for i, name in enumerate(names, 1):
                 if cancel_event.is_set():
                     break
-                set_msg(f"[{i}/{total}]  {cbm_display(name)}")
+                set_msg(f"[{i}/{total}]  {cbm.cbm_display(name)}")
                 proc = subprocess.Popen(
-                    ["cbmctrl", "command", DRIVE, f"S:{cbm_command_name(name)}"],
+                    ["cbmctrl", "command", cbm.DRIVE, f"S:{cbm.cbm_command_name(name)}"],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 proc_store[0] = proc
                 proc.communicate(timeout=30)
                 proc_store[0] = None
                 if cancel_event.is_set():
                     break
-                code, st = drive_status()      # waits until the drive has finished
+                code, st = cbm.drive_status()      # waits until the drive has finished
                 if proc.returncode != 0 or code != 1:
-                    errors.append(f"{cbm_display(name)}: {st}")
+                    errors.append(f"{cbm.cbm_display(name)}: {st}")
                 else:
                     ok += 1
-                    raw = cbm_dir(DRIVE)
+                    raw = cbm.cbm_dir(cbm.DRIVE)
                     self.after(0, lambda r=raw: self.cbm_pane._apply_dir(r))
             # After a cancel the bus belongs to the cancel sequence, which refreshes itself.
-            raw = None if cancel_event.is_set() else cbm_dir(DRIVE)
+            raw = None if cancel_event.is_set() else cbm.cbm_dir(cbm.DRIVE)
             def done():
                 close()
                 if raw is not None:
@@ -3834,7 +2958,7 @@ class DiskMasher(tk.Tk):
         dest_dir = self.fs_pane.current_dir()
         total    = len(entries)
         set_msg, close, cancel_event, proc_store = self._make_task_dialog(
-            "Reading files…", f"Reading from drive {DRIVE}…")
+            "Reading files…", f"Reading from drive {cbm.DRIVE}…")
         self._set_status(f"Reading {total} file{'s' if total > 1 else ''}…")
 
         def run():
@@ -3843,12 +2967,12 @@ class DiskMasher(tk.Tk):
             for i, (blk, name, ftype) in enumerate(entries, 1):
                 if cancel_event.is_set():
                     break
-                set_msg(f"[{i}/{total}]  {cbm_display(name)}")
-                err = cbm_read_file(DRIVE, name, dest_dir, proc_store, ftype)
+                set_msg(f"[{i}/{total}]  {cbm.cbm_display(name)}")
+                err = cbm.cbm_read_file(cbm.DRIVE, name, dest_dir, proc_store, ftype)
                 if cancel_event.is_set():
                     break
                 if err:
-                    errors.append(f"{cbm_display(name)}: {err}")
+                    errors.append(f"{cbm.cbm_display(name)}: {err}")
                 else:
                     ok += 1
                     self.after(0, self.fs_pane._load)
@@ -3919,31 +3043,31 @@ class DiskMasher(tk.Tk):
                 for i, (blk, name, ftype) in enumerate(entries, 1):
                     if cancel_event.is_set():
                         break
-                    set_msg(f"[{i}/{total}]  {cbm_display(name)}")
+                    set_msg(f"[{i}/{total}]  {cbm.cbm_display(name)}")
 
                     per_dir = tempfile.mkdtemp(dir=tmp)
-                    err = cbm_read_file(DRIVE, name, per_dir, proc_store, ftype)
+                    err = cbm.cbm_read_file(cbm.DRIVE, name, per_dir, proc_store, ftype)
                     if cancel_event.is_set():
                         break
                     if err:
-                        errors.append(f"{cbm_display(name)}: {err}")
+                        errors.append(f"{cbm.cbm_display(name)}: {err}")
                         continue
 
                     tmp_files = [f for f in os.listdir(per_dir)
                                  if os.path.isfile(os.path.join(per_dir, f))]
                     if not tmp_files:
-                        errors.append(f"{cbm_display(name)}: cbmread produced no file")
+                        errors.append(f"{cbm.cbm_display(name)}: cbmread produced no file")
                         continue
                     local_file = os.path.join(per_dir, tmp_files[0])
 
-                    tc = type_char(ftype) or "p"
+                    tc = cbm.type_char(ftype) or "p"
                     r2 = subprocess.run(
                         [common._C1541, "-attach", img_path,
                          "-write", local_file, f"{name},{tc}"],
                         capture_output=True, text=True, timeout=30)
                     if r2.returncode != 0:
                         errors.append(
-                            f"{cbm_display(name)}: {(r2.stderr.strip() or r2.stdout.strip() or 'c1541 error')}")
+                            f"{cbm.cbm_display(name)}: {(r2.stderr.strip() or r2.stdout.strip() or 'c1541 error')}")
                     else:
                         ok += 1
 
@@ -3983,7 +3107,7 @@ class DiskMasher(tk.Tk):
             return
         total = len(files)
         set_msg, close, cancel_event, proc_store = self._make_task_dialog(
-            "Writing files…", f"Writing to drive {DRIVE}…")
+            "Writing files…", f"Writing to drive {cbm.DRIVE}…")
         self._set_status(f"Writing {total} file{'s' if total > 1 else ''}…")
 
         def run():
@@ -3994,14 +3118,14 @@ class DiskMasher(tk.Tk):
                     break
                 cbm_name = os.path.splitext(name)[0].lower()[:16]
                 set_msg(f"[{i}/{total}]  {name}")
-                err = cbm_write_file(DRIVE, path, cbm_name, proc_store)
+                err = cbm.cbm_write_file(cbm.DRIVE, path, cbm_name, proc_store)
                 if cancel_event.is_set():
                     break
                 if err:
                     errors.append(f"{name}: {err}")
                 else:
                     ok += 1
-                    raw = cbm_dir(DRIVE)
+                    raw = cbm.cbm_dir(cbm.DRIVE)
                     self.after(0, lambda r=raw: self.cbm_pane._apply_dir(r))
             def done():
                 close()
@@ -4012,7 +3136,7 @@ class DiskMasher(tk.Tk):
                 if cancel_event.is_set():
                     self._set_status(f"Cancelled after writing {ok} file{'s' if ok != 1 else ''}.")
                 else:
-                    self._set_status(f"Wrote {ok} file(s) to drive {DRIVE}" +
+                    self._set_status(f"Wrote {ok} file(s) to drive {cbm.DRIVE}" +
                                      (f" ({len(errors)} error(s))" if errors else "."))
             self.after(0, done)
 
@@ -4024,8 +3148,8 @@ class DiskMasher(tk.Tk):
         if not name:
             return ""
         n = len(self.cbm_pane._entries)
-        return (f', "{cbm_display(name)}" {cbm_display(self.cbm_pane.disk_id)}, '
-                f"{n} file{'s' if n != 1 else ''}" if n else f', "{cbm_display(name)}" (no files)')
+        return (f', "{cbm.cbm_display(name)}" {cbm.cbm_display(self.cbm_pane.disk_id)}, '
+                f"{n} file{'s' if n != 1 else ''}" if n else f', "{cbm.cbm_display(name)}" (no files)')
 
     def _write_image_to_cbm(self, path):
         size     = os.path.getsize(path)
@@ -4071,7 +3195,7 @@ class DiskMasher(tk.Tk):
         # as last listed in the right pane (a disk swapped since isn't known).
         target = self._disk_in_drive_text()
         ttk.Label(dlg, padding=(12, 4, 12, 0), justify="left", foreground="#b03000",
-                  text=f"Overwrites everything on the disk in drive {DRIVE}{target}.\n"
+                  text=f"Overwrites everything on the disk in drive {cbm.DRIVE}{target}.\n"
                        "A write-protected disk is refused.").grid(row=2, column=0, columnspan=2, sticky="w")
 
         btn_frame = ttk.Frame(dlg)
@@ -4081,25 +3205,25 @@ class DiskMasher(tk.Tk):
             do_fmt = prefmt_var.get()
             if not messagebox.askyesno(
                     "Write disk image",
-                    f"Write {basename} to drive {DRIVE}?\n\nEverything on the disk{target} is "
+                    f"Write {basename} to drive {cbm.DRIVE}?\n\nEverything on the disk{target} is "
                     "overwritten. This cannot be undone.", icon="warning", parent=dlg):
                 return
             dlg.destroy()
             prog, pbar, close_btn, _append, proc_store, cancel_event = \
                 self._make_progress_window(f"Writing {basename}…")
-            self._set_status(f"Writing {basename} to drive {DRIVE}…")
+            self._set_status(f"Writing {basename} to drive {cbm.DRIVE}…")
 
             def run():
                 ok = True
                 if do_fmt:
                     fmt_flag = ["-x"] if is_40track else []
-                    fmt_cmd  = ["cbmforng"] + fmt_flag + ["-r", "2", DRIVE, f"{dname},{did}"]
+                    fmt_cmd  = ["cbmforng"] + fmt_flag + ["-r", "2", cbm.DRIVE, f"{dname},{did}"]
                     self.after(0, lambda: _append(
-                        f"Formatting the disk in drive {DRIVE} with {40 if is_40track else 35} tracks…\n"))
-                    _run_bounded(["cbmctrl", "reset"], 5)
+                        f"Formatting the disk in drive {cbm.DRIVE} with {40 if is_40track else 35} tracks…\n"))
+                    cbm._run_bounded(["cbmctrl", "reset"], 5)
                     rc = self._pty_run(fmt_cmd, _append, proc_store)
                     # Exit 0 isn't proof: on an empty drive cbmforng claimed OK (2026-12-02).
-                    problem = format_check(dname) if rc == 0 and not cancel_event.is_set() else None
+                    problem = cbm.format_check(dname) if rc == 0 and not cancel_event.is_set() else None
                     if rc != 0 or problem:
                         self.after(0, lambda p=problem: _append(
                             f"\nNot formatted{': ' + p if p else ''}. Nothing was written.\n"))
@@ -4111,7 +3235,7 @@ class DiskMasher(tk.Tk):
                     # Writing tracks 36–40 onto a disk not formatted that far gives seek
                     # errors (opencbm-tools.md), so check the target first.
                     self.after(0, lambda: _append("Checking that the disk has track 36…\n"))
-                    pr = probe_disk(proc_store, cancel_event, track18=False)
+                    pr = cbm.probe_disk(proc_store, cancel_event, track18=False)
                     if cancel_event.is_set():
                         ok = False
                     elif not pr["t36_checked"]:
@@ -4134,28 +3258,28 @@ class DiskMasher(tk.Tk):
                         self.after(0, lambda: _append("Track 36 is there.\n"))
                 if ok:
                     if ext == ".d81":
-                        copy_cmd = ["imgcopy", path, DRIVE]
+                        copy_cmd = ["imgcopy", path, cbm.DRIVE]
                     elif is_d71:
-                        copy_cmd = ["d64copy", "--two-sided", "-d", "1571", path, DRIVE]
+                        copy_cmd = ["d64copy", "--two-sided", "-d", "1571", path, cbm.DRIVE]
                     elif is_40track:
-                        copy_cmd = ["d64copy", "--end-track", "40", path, DRIVE]
+                        copy_cmd = ["d64copy", "--end-track", "40", path, cbm.DRIVE]
                     else:
-                        copy_cmd = ["d64copy", path, DRIVE]
+                        copy_cmd = ["d64copy", path, cbm.DRIVE]
                     self.after(0, lambda: _append(f"\nCopying image…\n"))
-                    reset_and_settle()
+                    cbm.reset_and_settle()
                     out = []
                     def _collect(t, raw=False):
                         out.append(t)
                         _append(t, raw)
                     rc = 1 if cancel_event.is_set() else self._pty_run(copy_cmd, _collect, proc_store)
-                    after_d64copy(cancel_event)
+                    cbm.after_d64copy(cancel_event)
                     text = "".join(out)
                     # d64copy exits 0 even after a [Fatal] (2026-11-25: writing to an erased
                     # disk stopped at once with 21,READ ERROR, exit 0), so judge by its
                     # "N blocks copied." line too.
                     ok = rc == 0 and not cancel_event.is_set() and "[Fatal]" not in text
                     if ok and copy_cmd[0] == "d64copy" and not is_d71:
-                        copied, expected = blocks_copied(text, 40 if is_40track else 35)
+                        copied, expected = cbm.blocks_copied(text, 40 if is_40track else 35)
                         if copied != expected:
                             ok = False
                             self.after(0, lambda: _append(
@@ -4177,7 +3301,7 @@ class DiskMasher(tk.Tk):
                     elif ok:
                         _append("\nDone.\n")
                         prog.title("Write complete")
-                        self._set_status(f"Wrote {basename} to drive {DRIVE}.")
+                        self._set_status(f"Wrote {basename} to drive {cbm.DRIVE}.")
                         self.after(1500, self.cbm_pane.refresh)
                     else:
                         _append("\nWrite failed.\n")
@@ -4212,7 +3336,7 @@ class DiskMasher(tk.Tk):
         info_frame.grid(row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(10, 4))
         disk_lbl = hdr.split("  ", 1)[-1] if "  " in hdr else hdr
         ttk.Label(info_frame, font=("Menlo", 10), anchor="w",
-                  text=f"Drive:    {DRIVE}\nDisk:     {disk_lbl}\nSave to:  {dest_dir}").pack(fill="x")
+                  text=f"Drive:    {cbm.DRIVE}\nDisk:     {disk_lbl}\nSave to:  {dest_dir}").pack(fill="x")
 
         out_frame = ttk.LabelFrame(dlg, text="Output", padding=(8, 4))
         out_frame.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=4)
@@ -4303,7 +3427,7 @@ class DiskMasher(tk.Tk):
             _explain()
 
         def _probe():
-            res = probe_disk()
+            res = cbm.probe_disk()
             self.after(0, lambda: _probed(res))
         self._start_op('Reading image', _probe)
 
@@ -4322,14 +3446,14 @@ class DiskMasher(tk.Tk):
             dlg.destroy()
             prog, pbar, close_btn, _append, proc_store, cancel_event = \
                 self._make_progress_window(f"Reading disk to {fname}…")
-            self._set_status(f"Reading the disk in drive {DRIVE} to {fname}…")
+            self._set_status(f"Reading the disk in drive {cbm.DRIVE} to {fname}…")
             part = out_path + ".part"
 
             def run():
                 cmd = ["d64copy", "-r", str(retries)]
                 if is_40:
                     cmd += ["--end-track", "40"]
-                cmd += [DRIVE, part]
+                cmd += [cbm.DRIVE, part]
                 self.after(0, lambda: _append(f"Running: {' '.join(cmd)}\n\n"))
                 out = []
                 def _text(t):
@@ -4340,13 +3464,13 @@ class DiskMasher(tk.Tk):
                     t = re.sub(r'\[Warning\] growing image file to \d+ blocks\n?', '', t)
                     if t:
                         self.after(0, lambda t=t: _append(t, True))
-                reset_and_settle()
+                cbm.reset_and_settle()
                 try:
-                    rc = 1 if cancel_event.is_set() else stream_retrying(cmd, _text, proc_store, cancel_event)
+                    rc = 1 if cancel_event.is_set() else cbm.stream_retrying(cmd, _text, proc_store, cancel_event)
                 except OSError as e:
                     rc = 1
                     out.append(str(e))
-                after_d64copy(cancel_event)
+                cbm.after_d64copy(cancel_event)
                 text = "".join(out)
                 size = os.path.getsize(part) if os.path.exists(part) else 0
                 ok = (rc == 0 and size in common.IMAGE_FORMATS and not cancel_event.is_set()
@@ -4354,7 +3478,7 @@ class DiskMasher(tk.Tk):
                 report, kept = [], None
                 if ok:
                     os.replace(part, out_path)
-                    copied, expected = blocks_copied(text, 40 if is_40 else 35)
+                    copied, expected = cbm.blocks_copied(text, 40 if is_40 else 35)
                     if copied is not None and copied < expected:
                         report.append(f"{expected - copied} of {expected} blocks couldn't be "
                                       "read (marked in the image's error table).")
@@ -4477,7 +3601,7 @@ class DiskMasher(tk.Tk):
         """Run cmd via pty, streaming output to _append on the Tk thread. Returns exit code.
         Call from a worker thread."""
         try:
-            return stream_retrying(cmd, lambda t: self.after(0, lambda t=t: _append(t, True)), proc_store)
+            return cbm.stream_retrying(cmd, lambda t: self.after(0, lambda t=t: _append(t, True)), proc_store)
         except Exception as e:
             self.after(0, lambda: _append(f"\nError: {e}\n"))
             return 1
@@ -4576,20 +3700,20 @@ class DiskMasher(tk.Tk):
                 cmd.append("-p")
             if tool == "cbmforng":
                 cmd += ["-r", str(retry_var.get())]
-            cmd += [DRIVE, f"{dname},{did}"]
+            cmd += [cbm.DRIVE, f"{dname},{did}"]
             dlg.destroy()
 
             prog, pbar, close_btn, _append, proc_store, cancel_event = self._make_progress_window(
-                f"Formatting the disk in drive {DRIVE} with {40 if ext_var.get() else 35} tracks…")
-            self._set_status(f"Formatting the disk in drive {DRIVE} with {40 if ext_var.get() else 35} "
+                f"Formatting the disk in drive {cbm.DRIVE} with {40 if ext_var.get() else 35} tracks…")
+            self._set_status(f"Formatting the disk in drive {cbm.DRIVE} with {40 if ext_var.get() else 35} "
                              f"tracks ({tool})…")
 
             def run():
-                _run_bounded(["cbmctrl", "reset"], 5)
+                cbm._run_bounded(["cbmctrl", "reset"], 5)
                 rc = 1 if cancel_event.is_set() else self._pty_run(cmd, _append, proc_store)
                 ok = rc == 0 and not cancel_event.is_set()
                 # Exit 0 isn't proof: on an empty drive cbmforng claimed OK (2026-12-02).
-                problem = format_check(dname) if ok else None
+                problem = cbm.format_check(dname) if ok else None
 
                 def done():
                     pbar.stop()
@@ -4614,7 +3738,7 @@ class DiskMasher(tk.Tk):
                         self._set_status("Format failed.")
                     def _reset_and_refresh():
                         # In a thread: a hung reset must not freeze the UI.
-                        _run_bounded(["cbmctrl", "reset"], 5)
+                        cbm._run_bounded(["cbmctrl", "reset"], 5)
                         self.after(0, self.cbm_pane.refresh)
                     self._start_op("Resetting the drive",
                                    lambda: (time.sleep(1.5), _reset_and_refresh()))
@@ -4646,7 +3770,7 @@ class DiskMasher(tk.Tk):
 
         name = self.cbm_pane.disk_name.strip()
         ttk.Label(dlg, padding=(14, 12, 14, 4), justify="left",
-                  text=f"Drive {DRIVE}" + (f', disk "{name}"' if name else "") + ".\n"
+                  text=f"Drive {cbm.DRIVE}" + (f', disk "{name}"' if name else "") + ".\n"
                        "Erasing overwrites whole tracks: nothing on them can be read back.").grid(
             row=0, column=0, sticky="w")
         what = tk.StringVar(value="all")
@@ -4669,7 +3793,7 @@ class DiskMasher(tk.Tk):
             tracks = list(range(36, 41)) if what.get() == "extra" else list(range(1, 41))
             label = "tracks 36–40" if tracks[0] == 36 else "the whole disk"
             if not messagebox.askyesno("Erase disk",
-                    f"Erase {label} on drive {DRIVE}" + (f' ("{name}")' if name else "") +
+                    f"Erase {label} on drive {cbm.DRIVE}" + (f' ("{name}")' if name else "") +
                     "?\n\nThis cannot be undone.", icon="warning", parent=dlg):
                 return
             dlg.destroy()
@@ -4684,17 +3808,17 @@ class DiskMasher(tk.Tk):
     def _run_erase(self, tracks, label):
         set_msg, close, cancel_event, proc_store = self._make_task_dialog(
             "Erasing", f"Erasing {label}…")
-        self._set_status(f"Erasing {label} on drive {DRIVE}…")
+        self._set_status(f"Erasing {label} on drive {cbm.DRIVE}…")
 
         def run():
-            ok, msg = erase_tracks(
+            ok, msg = cbm.erase_tracks(
                 tracks, lambda t, f: set_msg(f"Erasing track {t}…", f,
                                              f"Tracks {tracks[0]}–{tracks[-1]}"),
                 proc_store, cancel_event)
             check = None
             if ok and not cancel_event.is_set():
                 set_msg("Checking the result…", None, "")
-                check = probe_disk(proc_store, cancel_event, track18=tracks[0] == 36)
+                check = cbm.probe_disk(proc_store, cancel_event, track18=tracks[0] == 36)
 
             def done():
                 close()
@@ -4736,10 +3860,10 @@ class DiskMasher(tk.Tk):
         if not problem:
             return False
         if self.cbm_pane.no_disk:
-            text = (f"No disk in drive {DRIVE}, or one it can't read.\n\nPut a disk in, close the "
+            text = (f"No disk in drive {cbm.DRIVE}, or one it can't read.\n\nPut a disk in, close the "
                     "lever, and use Drive → Refresh.")
         else:
-            text = (f"The directory of the disk in drive {DRIVE} can't be read ({problem}).\n\n"
+            text = (f"The directory of the disk in drive {cbm.DRIVE} can't be read ({problem}).\n\n"
                     f"{title} needs it. To keep what still reads, use Read → Salvage image.")
         messagebox.showinfo(title, text, parent=self)
         return True
@@ -4752,7 +3876,7 @@ class DiskMasher(tk.Tk):
         if not getattr(self.cbm_pane, "no_disk", False):
             return True
         return messagebox.askyesno(title,
-            f"Drive {DRIVE} looked empty at the last refresh (no readable disk).\n\n"
+            f"Drive {cbm.DRIVE} looked empty at the last refresh (no readable disk).\n\n"
             "An empty drive and an unformatted disk look the same to Diskmasher. Is there a disk "
             "in, with the lever closed?", icon="warning", default="no", parent=self)
 
@@ -4765,7 +3889,7 @@ class DiskMasher(tk.Tk):
             return
         name = self.cbm_pane.disk_name.strip()
         if not messagebox.askokcancel("Check disk health",
-                f"Check drive {DRIVE}" + (f', disk "{cbm_display(name)}"' if name else "") + "?\n\n"
+                f"Check drive {cbm.DRIVE}" + (f', disk "{cbm.cbm_display(name)}"' if name else "") + "?\n\n"
                 "Reads every sector once, one track at a time, without retries, so weak sectors "
                 "show up. Nothing is written. About 5 minutes; a damaged disk takes longer.\n\n"
                 "The check is itself a full pass over the disk. If its contents matter, read it "
@@ -4788,7 +3912,7 @@ class DiskMasher(tk.Tk):
 
         name = self.cbm_pane.disk_name.strip()
         ttk.Label(dlg, padding=(14, 12, 14, 4), justify="left",
-                  text=f"Drive {DRIVE}" + (f', disk "{cbm_display(name)}"' if name else "") + ".\n\n"
+                  text=f"Drive {cbm.DRIVE}" + (f', disk "{cbm.cbm_display(name)}"' if name else "") + ".\n\n"
                        "ERASES EVERYTHING ON THE DISK. Nothing can be salvaged afterwards.\n\n"
                        "Erases every track, formats the disk, then reads every sector once\n"
                        "without retries. It tells whether the disk is still good for new data;\n"
@@ -4798,11 +3922,11 @@ class DiskMasher(tk.Tk):
         box.grid(row=1, column=0, sticky="ew", padx=10, pady=4)
         ttk.Label(box, text="Name:").grid(row=0, column=0, sticky="e", padx=(4, 4))
         safe_name = d64._format_safe(name.upper().encode("latin-1", "replace")) and name
-        name_var = tk.StringVar(value=cbm_display(safe_name) if safe_name else "DISKNAME")   # as Format shows it
+        name_var = tk.StringVar(value=cbm.cbm_display(safe_name) if safe_name else "DISKNAME")   # as Format shows it
         ttk.Entry(box, textvariable=name_var, width=18).grid(row=0, column=1, sticky="w")
         ttk.Label(box, text="ID:").grid(row=0, column=2, sticky="e", padx=(12, 4))
         did = self.cbm_pane.disk_id
-        id_var = tk.StringVar(value=cbm_display(did) if len(did) == 2 and d64._format_safe(did.upper().encode()) else "01")
+        id_var = tk.StringVar(value=cbm.cbm_display(did) if len(did) == 2 and d64._format_safe(did.upper().encode()) else "01")
         ttk.Entry(box, textvariable=id_var, width=5).grid(row=0, column=3, sticky="w", pady=(0, 4))
         forty = tk.BooleanVar(value=False)
         ttk.Checkbutton(box, variable=forty, text="40 tracks (cbmforng -x)").grid(
@@ -4815,7 +3939,7 @@ class DiskMasher(tk.Tk):
                 messagebox.showerror("Test for reuse", problem, parent=dlg)
                 return
             if not messagebox.askyesno("Test for reuse",
-                    f"Erase drive {DRIVE}" + (f' ("{cbm_display(name)}")' if name else "") +
+                    f"Erase drive {cbm.DRIVE}" + (f' ("{cbm.cbm_display(name)}")' if name else "") +
                     ", format it and test it?\n\nEverything on the disk is lost for good.",
                     icon="warning", default="no", parent=dlg):
                 return
@@ -4842,8 +3966,8 @@ class DiskMasher(tk.Tk):
             img_path = os.path.join(dest_dir, f"{base}_salvage-{n}.d64")
             n += 1
         if not messagebox.askokcancel("Salvage image",
-                f"Salvage what still reads from the disk in drive {DRIVE}" +
-                (f' ("{cbm_display(name)}")' if name else "") + "?\n\n"
+                f"Salvage what still reads from the disk in drive {cbm.DRIVE}" +
+                (f' ("{cbm.cbm_display(name)}")' if name else "") + "?\n\n"
                 "A last resort for a disk that won't read normally. Drive-side code reads every "
                 "sector, finding it by its track and sector number only, so a damaged header or a "
                 "dead directory track doesn't stop it. A sector that fails is tried up to nine "
@@ -4856,9 +3980,9 @@ class DiskMasher(tk.Tk):
 
     def _run_salvage(self, image_path):
         prog, pbar, close_btn, _append, proc_store, cancel_event = self._make_progress_window(
-            f"Salvaging the disk in drive {DRIVE}")
+            f"Salvaging the disk in drive {cbm.DRIVE}")
         say = lambda t: self.after(0, lambda t=t: _append(t))
-        self._set_status(f"Salvaging the disk in drive {DRIVE} to {os.path.basename(image_path)}…")
+        self._set_status(f"Salvaging the disk in drive {cbm.DRIVE} to {os.path.basename(image_path)}…")
         started = time.monotonic()
         self.after(0, lambda: (pbar.stop(), pbar.configure(mode="determinate", maximum=40, value=0)))
 
@@ -4882,7 +4006,7 @@ class DiskMasher(tk.Tk):
                     raw_path = os.path.join(SALVAGE_RAW_DIR, time.strftime("%Y-%m-%d-%H%M%S-") +
                                             os.path.splitext(os.path.basename(image_path))[0] + ".json")
                     with open(raw_path, "w") as f:
-                        json.dump({"drive": DRIVE, "image": image_path,
+                        json.dump({"drive": cbm.DRIVE, "image": image_path,
                                    "sectors": {f"{t}/{s}": caps for (t, s), caps in sorted(res["raw"].items())}},
                                   f, indent=1)
                 except OSError as e:
@@ -4924,9 +4048,9 @@ class DiskMasher(tk.Tk):
         format first (name, ID, 35 or 40 tracks), or None; image_path: where to save what was
         read, or None."""
         prog, pbar, close_btn, _append, proc_store, cancel_event = self._make_progress_window(
-            f"Checking disk health on drive {DRIVE}")
+            f"Checking disk health on drive {cbm.DRIVE}")
         say = lambda t: self.after(0, lambda t=t: _append(t))
-        self._set_status(f"Checking disk health on drive {DRIVE}…")
+        self._set_status(f"Checking disk health on drive {cbm.DRIVE}…")
         started = time.monotonic()
 
         def track_line(t, codes, stalled):
@@ -4946,12 +4070,12 @@ class DiskMasher(tk.Tk):
             prep = None
             if header:
                 say("Erasing all 40 tracks, including any old format beyond track 35…\n")
-                ok, msg = erase_tracks(list(range(1, 41)), None, proc_store, cancel_event)
+                ok, msg = cbm.erase_tracks(list(range(1, 41)), None, proc_store, cancel_event)
                 if not ok:
                     prep = f"Erase failed: {msg}"
                 elif not cancel_event.is_set():
                     say(f"Formatting as {header[0].upper()},{header[1].upper()} with {header[2]} tracks…\n")
-                    err = format_disk(header[0], header[1], proc_store, cancel_event, tracks=header[2])
+                    err = cbm.format_disk(header[0], header[1], proc_store, cancel_event, tracks=header[2])
                     if err:
                         prep = f"Format failed: {err}"
             res = None
@@ -5108,7 +4232,7 @@ class DiskMasher(tk.Tk):
                     # double-sided disk (the file would be written by the drive's 1541-mode
                     # DOS, which knows one side only; untested, so not allowed).
                     set_msg("Reading tracks 18 and 36…", detail=f"{det('check')} · Checking the disk")
-                    pr = probe_disk(proc_store, cancel_event)
+                    pr = cbm.probe_disk(proc_store, cancel_event)
                     if cancel_event.is_set():
                         return
                     if pr["error"]:
@@ -5124,7 +4248,7 @@ class DiskMasher(tk.Tk):
                     tracks = 40 if (pr["t36_readable"] or pr["t36_partial"]) else 35
                     part = image_path + ".part"
                     stats = {}
-                    err = read_disk_to_file(
+                    err = cbm.read_disk_to_file(
                         part, tracks,
                         lambda t, fr: set_msg(f"Track {t} of {tracks}", fraction=fr, detail=d2),
                         proc_store, cancel_event, stats)
@@ -5145,41 +4269,41 @@ class DiskMasher(tk.Tk):
                 if fb_files:
                     d3 = f"{det('fb')} · Writing FB"
                     set_msg("Preparing the drive…", detail=d3)
-                    reset_and_settle()
+                    cbm.reset_and_settle()
                     # The disk check leaves the head on track 36; on a 35-track disk the DOS
                     # then answers 74 to everything after the reset until the head is
                     # recovered (1571, 2026-11-26: the old FB's scratch got 74).
                     if pr is not None:
-                        recover_head()
+                        cbm.recover_head()
                     fb_names = {n.upper() for n, _ in fb_files}
                     old = [n.upper() for _, n, _ in nonlocal_listing if n.upper() in fb_names]
                     o["replaced"] = bool(old)
                     if old and not cancel_event.is_set():
                         set_msg("Removing the old FB…", detail=d3)
                         o["touched"] = True
-                        _run_bounded(["cbmctrl", "command", DRIVE, "S0:" + ",".join(old)], 30)
-                        code, st = drive_status()
+                        cbm._run_bounded(["cbmctrl", "command", cbm.DRIVE, "S0:" + ",".join(old)], 30)
+                        code, st = cbm.drive_status()
                         if code != 1:
                             o["error"] = f"Removing the old FB failed (drive status: {st})."
                             return
                         # Writes right after a scratch failed with 74 until a reset (1541,
                         # 2026-11-26; opencbm-tools.md).
-                        reset_and_settle()
+                        cbm.reset_and_settle()
                     for i, (name, path) in enumerate(fb_files, 1):
                         if cancel_event.is_set():
                             return
                         set_msg(f"[{i}/{len(fb_files)}]  Writing {name}",
                                 fraction=(i - 1) / len(fb_files), detail=d3)
                         o["touched"] = True
-                        err = cbm_write_file(DRIVE, path, name.lower(), proc_store)
+                        err = cbm.cbm_write_file(cbm.DRIVE, path, name.lower(), proc_store)
                         if err:
                             o["error"] = f"Writing {name} failed: {err}"
                             return
                         o["fb_written"] = True
                     if cancel_event.is_set():
                         return
-                    raw = cbm_dir(DRIVE)
-                    _, _, nonlocal_listing, _ = parse_cbm_dir(raw)
+                    raw = cbm.cbm_dir(cbm.DRIVE)
+                    _, _, nonlocal_listing, _ = cbm.parse_cbm_dir(raw)
                     if raw.startswith("Error"):
                         o["error"] = f"Reading the directory after writing FB failed: {raw}"
                         return
@@ -5222,7 +4346,7 @@ class DiskMasher(tk.Tk):
         if not self.cbm_pane._entries:
             self._set_status("Refreshing…")
             def _refresh():
-                raw = cbm_dir(DRIVE)
+                raw = cbm.cbm_dir(cbm.DRIVE)
                 self.after(0, lambda: self.cbm_pane._apply_dir(raw))
                 self.after(0, lambda: self._sort_disk() if self.cbm_pane._entries else
                            self._no_listing("Sort disk") or
@@ -5285,7 +4409,7 @@ class DiskMasher(tk.Tk):
                 need, avail, there = self._fb_fit(common.FB_PATHS[plat_var.get()])
                 text += f"\nFB needs:       {need} blocks"
                 if there:
-                    text += f"  (replaces {', '.join(cbm_display(n) for n in there)})"
+                    text += f"  (replaces {', '.join(cbm.cbm_display(n) for n in there)})"
                 if avail is not None and need > avail:
                     verdict, ok = f"FB won't fit: needs {need}, {avail} free.", False
             info_var.set(text)
@@ -5315,7 +4439,7 @@ class DiskMasher(tk.Tk):
         if not self.cbm_pane._entries:
             self._set_status("Refreshing…")
             def _refresh():
-                raw = cbm_dir(DRIVE)
+                raw = cbm.cbm_dir(cbm.DRIVE)
                 self.after(0, lambda: self.cbm_pane._apply_dir(raw))
                 self.after(0, lambda: self._rebuild_disk() if self.cbm_pane._entries else
                            self._no_listing("Rebuild disk") or
@@ -5428,7 +4552,7 @@ class DiskMasher(tk.Tk):
 
             try:
                 step("check", "Reading tracks 18 and 36…")
-                pr = probe_disk(proc_store, cancel_event)
+                pr = cbm.probe_disk(proc_store, cancel_event)
                 if cancel_event.is_set():
                     return
                 if pr["error"]:
@@ -5443,7 +4567,7 @@ class DiskMasher(tk.Tk):
 
                 step("read")
                 stats = {}
-                err = read_disk_to_file(
+                err = cbm.read_disk_to_file(
                     original, 35,
                     lambda t, fr: set_msg(f"Track {t} of 35", fraction=fr,
                                           detail=f"Step 2 of {len(steps)} · {words['read']}"),
@@ -5527,7 +4651,7 @@ class DiskMasher(tk.Tk):
                     step("format", "Formatting with 35 tracks…")
                     name, disk_id = d64.image_format_header(src)
                     o["touched"] = True
-                    err = format_disk(name, disk_id, proc_store, cancel_event)
+                    err = cbm.format_disk(name, disk_id, proc_store, cancel_event)
                     if cancel_event.is_set():
                         return
                     if err:
@@ -5536,7 +4660,7 @@ class DiskMasher(tk.Tk):
 
                 step("write")
                 o["touched"] = True
-                err = write_image_to_disk(
+                err = cbm.write_image_to_disk(
                     built,
                     lambda t, fr: set_msg(f"Track {t} of 35", fraction=fr,
                                           detail=f"Step {steps.index('write') + 1} of {len(steps)}"
@@ -5551,7 +4675,7 @@ class DiskMasher(tk.Tk):
                 step("verify")
                 back = os.path.join(tmp, "readback.d64")
                 stats = {}
-                err = read_disk_to_file(
+                err = cbm.read_disk_to_file(
                     back, 35,
                     lambda t, fr: set_msg(f"Track {t} of 35", fraction=fr,
                                           detail=f"Step {len(steps)} of {len(steps)} · {words['verify']}"),
@@ -5600,7 +4724,7 @@ class DiskMasher(tk.Tk):
                 return          # (2026-12-02: it looped, each refresh bumping the head)
             self._set_status("Refreshing…")
             def _refresh():
-                raw = cbm_dir(DRIVE)
+                raw = cbm.cbm_dir(cbm.DRIVE)
                 self.after(0, lambda: self.cbm_pane._apply_dir(raw))
                 self.after(0, lambda: self._fbify_disk(refreshed=True))
             self._start_op('Refreshing', _refresh)
@@ -5651,7 +4775,7 @@ class DiskMasher(tk.Tk):
                 f"Files on disk:  {len(entries)}  (keep their order, after FB)\n"
                 f"Blocks free:    {self.cbm_pane.blocks_free()}\n"
                 f"FB cost:        {need} blocks  ({n_files} file{'s' if n_files > 1 else ''})"
-                + (f"\nReplaces:       {', '.join(cbm_display(n) for n in there)}" if there else ""))
+                + (f"\nReplaces:       {', '.join(cbm.cbm_display(n) for n in there)}" if there else ""))
             if need <= avail:
                 verdict_var.set("Fits.")
                 proceed_btn.configure(state="normal")
