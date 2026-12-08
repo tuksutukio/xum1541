@@ -409,10 +409,8 @@ class FilesystemPane(ttk.Frame):
 
         def _on_type():
             fmt = type_var.get()
-            state = "normal" if fmt == "d64" else "disabled"
-            track_35.configure(state=state)
-            track_40.configure(state=state)
-            # update filename extension
+            # update filename extension (until 2026-12-08 this first reached for two radio
+            # buttons, a 35/40-track choice no longer in the dialog: NameError on every click)
             cur = fname_var.get().strip()
             if cur:
                 base = re.sub(r'\.[^.]+$', '', cur)

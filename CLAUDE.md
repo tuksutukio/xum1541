@@ -55,7 +55,7 @@ The "UI layout" and "lockup" sections moved here on 2026-10-15 from Claude's per
   `LOAD"*",8`/`,9` must load the moved file. It uses `../c64home/tools/vicetest.py` by relative path and VICE's
   `x64sc`, and is skipped when either is missing.
 - The tests can't prove IEC behaviour: a change to a drive operation still needs a run against real hardware
-  (xum1541 + a drive), so say what's untested and ask Antti to try it. No linter or build step.
+  (xum1541 + a drive), so say what's untested and ask Antti to try it. No build step; the one lint is `tools/check_names.py` (names that resolve to nothing), run by `tests/test_names.py`.
 - External tools: opencbm via Homebrew (`cbmctrl`, `cbmwrite`, `cbmread`, `d64copy`, `cbmforng`, `cbmformat`); VICE's
   `c1541` found at `/Applications/VICE*/bin/c1541` (image features are disabled when it's missing).
 - State outside the repo: prefs (geometry, sash, checkbox defaults) in `~/.config/diskmasher/prefs.ini`; single-instance
