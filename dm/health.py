@@ -146,23 +146,34 @@ MAP_LEGEND = ("  . read   h no header   s no sync   d no data block\n"
               "  c checksum wrong   k header checksum wrong   i wrong disk ID   x other")
 
 
-def map_row(track, codes, note=""):
-    """One track as a row of the map: [(text, bad)] pieces for the progress window, e.g.
-    "Track 15  sssss…  0/21". codes None: the read didn't answer. note: said after the count."""
-    head = f"Track {track:2}  "
-    if codes is None:
-        return [(head + "no answer" + (f"  {note}" if note else "") + "\n", False)]
-    pieces = [(head, False)]
+def map_marks(codes):
+    """[(text, bad)] for a run of sector results."""
+    pieces = []
     for c in codes:
-        mark = SECTOR_MARKS.get(c, "x")
-        bad = c not in (0x00, 0x01)
-        if pieces[-1][1] == bad and len(pieces) > 1:
+        mark, bad = SECTOR_MARKS.get(c, "x"), c not in (0x00, 0x01)
+        if pieces and pieces[-1][1] == bad:
             pieces[-1] = (pieces[-1][0] + mark, bad)
         else:
             pieces.append((mark, bad))
+    return pieces
+
+
+def map_tail(codes, note=""):
+    """The end of a map row: padding to 21 sectors, the count, a note."""
     ok = sum(1 for c in codes if c == 0x01)
-    tail = " " * (21 - len(codes)) + f"  {ok:2}/{len(codes)}" + (f"  {note}" if note else "") + "\n"
-    return pieces + [(tail, False)]
+    return [(" " * (21 - len(codes)) + f"  {ok:2}/{len(codes)}" + (f"  {note}" if note else "") + "\n", False)]
+
+
+def map_head(track):
+    return [(f"Track {track:2}  ", False)]
+
+
+def map_row(track, codes, note=""):
+    """One track as a row of the map: [(text, bad)] pieces for the progress window, e.g.
+    "Track 15  sssss…  0/21". codes None: the read didn't answer. note: said after the count."""
+    if codes is None:
+        return [(f"Track {track:2}  no answer" + (f"  {note}" if note else "") + "\n", False)]
+    return map_head(track) + map_marks(codes) + map_tail(codes, note)
 
 
 def extra_tracks(res):

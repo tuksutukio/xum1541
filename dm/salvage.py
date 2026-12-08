@@ -91,7 +91,8 @@ def _vote(blocks):
     return bytes(out)
 
 
-def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range(1, 41), confirm_rom=None):
+def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range(1, 41), confirm_rom=None,
+                 on_sector=None):
     """Last-resort read (Read → Salvage image…, 2026-12-02): every sector's data block read
     raw by our drive code (drive/salv.s, SALV_CODE) and decoded here. The drive finds a
     header by its sector and track only, so a header with a bad checksum or another disk ID
@@ -104,7 +105,8 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
     No sync in salv.s's 0.7 s wait means none on the whole track: its remaining sectors are
     marked so without a try. `tracks`: for tests on hardware (the app reads all 40).
 
-    on_track(track, codes) after each track. Returns {"tracks": {t: [codes]}, "cancelled",
+    on_track(track, codes) after each track; on_sector(track, sector, code) after each sector
+    (a skipped rest of a no-sync track comes at once). Returns {"tracks": {t: [codes]}, "cancelled",
     "lost": track or None, "error": text or None, "raw": {(t, s): [raw GCR captures of
     sectors that didn't read cleanly]}, "image": .d64 with an error table, 40 tracks when
     anything read on 36–40}. Reads only; ends with the head on track 18 and an `I`."""
@@ -180,6 +182,9 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
                 if code == 0x03 and got is None and not caps:
                     codes[sec:] = [0x03] * (n - sec)        # nothing on this track: skip the rest
                     jobs.append(f"{sec + 1}–{n - 1}: skipped (no sync on the track)")
+                    if on_sector:
+                        for x in range(sec, n):
+                            on_sector(t, x, 0x03)
                     break
                 if got is not None:
                     codes[sec] = 0x01
@@ -192,6 +197,8 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
                     codes[sec] = caps[-1][0] if caps else code
                 if caps:
                     res["raw"][(t, sec)] = [raw.hex() for _, _, raw in caps]
+                if on_sector:
+                    on_sector(t, sec, codes[sec])           # the live map (Antti, 2026-12-09)
             if cancelled():
                 res["cancelled"] = True
                 break

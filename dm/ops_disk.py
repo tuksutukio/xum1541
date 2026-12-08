@@ -398,19 +398,30 @@ class DiskOps:
         started = time.monotonic()
         self.after(0, lambda: (pbar.stop(), pbar.configure(mode="determinate", maximum=40, value=0)))
 
+        # The map row grows sector by sector (Antti, 2026-12-09: "livelier"); tracks 36–40
+        # are written whole at the track's end, since on a 35-track disk they're just
+        # "not formatted", not a red row.
+        def sector_mark(t, s, code):
+            if t > 35:
+                return
+            say(health.map_head(t) + health.map_marks([code]) if s == 0 else health.map_marks([code]))
+
         def track_line(t, codes):
             if t == 36:
                 say("Tracks 36–40, beyond the standard 35:\n")
             if t > 35 and not any(c in salvage._SALVAGE_KEEP for c in codes):
                 say(f"Track {t:2}  not formatted\n")
-            else:
+            elif t > 35:
                 say(health.map_row(t, codes))
+            else:
+                say(health.map_tail(codes))
             self.after(0, lambda: pbar.configure(value=t))
 
         def run():
             say("Reading every sector with drive-side code…\n" + health.MAP_LEGEND + "\n\n")
             res = salvage.salvage_disk(track_line, proc_store, cancel_event,
-                                       confirm_rom=self._ask_rom("Salvage", cancel_event))
+                                       confirm_rom=self._ask_rom("Salvage", cancel_event),
+                                       on_sector=sector_mark)
             err, raw_path = None, None
             if res["raw"]:
                 try:

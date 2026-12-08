@@ -102,7 +102,7 @@ class SalvDrive:
 
 class Salvage(unittest.TestCase):
     def run_on(self, errors, flaky=None, cancel_after=None, foreign_rom=False, moved_at=None,
-               speeder=False, confirm_rom=None):
+               speeder=False, confirm_rom=None, on_sector=None):
         raw = {(t, s): payload(t, s) for t in range(1, 36) for s in range(SPT[t - 1])}
         img = make_d64(name="WORK", raw=raw)
         drv = SalvDrive(img, errors, flaky)
@@ -125,7 +125,7 @@ class Salvage(unittest.TestCase):
                     ev.set()
                 if moved_at == t:
                     drv.mem[d.WPSW] = 1         # the drive latched a sensor change
-            res = d.salvage_disk(on_track, cancel_event=ev, confirm_rom=confirm_rom)
+            res = d.salvage_disk(on_track, cancel_event=ev, confirm_rom=confirm_rom, on_sector=on_sector)
         finally:
             (d._drive_mem_write, d._drive_job, d._drive_mem_read, d.reset_and_settle, d.recover_head,
              d._run_bounded, d.drive_status) = saved
@@ -201,6 +201,15 @@ class Salvage(unittest.TestCase):
         _, res, seen, _ = self.run_on({}, speeder=True, confirm_rom=lambda: True)
         self.assertIsNone(res["error"])
         self.assertEqual(len(seen), 40)
+
+    def test_every_sector_reported_once_in_order(self):
+        # The live map (2026-12-09): each sector as it's settled; a no-sync track's rest at once.
+        seen = []
+        _, res, _, _ = self.run_on({(2, 3): 2}, on_sector=lambda t, s, c: seen.append((t, s, c)))
+        want = [(t, s) for t in range(1, 41) for s in range(SPT[t - 1])]
+        self.assertEqual([(t, s) for t, s, _ in seen], want)
+        self.assertEqual([c for t, s, c in seen if (t, s) == (2, 3)], [2])
+        self.assertEqual({c for t, s, c in seen if t == 36}, {3})
 
     def test_a_stock_rom_asks_nothing(self):
         asked = []
