@@ -1,4 +1,5 @@
-"""panes: moved from diskmasher.py (the package split, 2026-12-08)."""
+"""The two panes: the Mac's files on the left (FilesystemPane), the drive's directory
+on the right (CbmDirPane)."""
 import math
 import os
 import re

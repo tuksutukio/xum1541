@@ -1,4 +1,6 @@
-"""cbm: moved from diskmasher.py (the package split, 2026-12-08)."""
+"""The drive layer: opencbm commands (bounded, streamed, stall-watched), resets, the
+selected drive (DRIVE), listings, disk-change flags, the disk probe, file read/write,
+format, drive memory and the job queue, the ROM check, Erase (drive/erase.s)."""
 import hashlib
 import os
 import pty

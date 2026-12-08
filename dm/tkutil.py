@@ -1,4 +1,5 @@
-"""tkutil: moved from diskmasher.py (the package split, 2026-12-08)."""
+"""Small Tk helpers the windows share: messageboxes attached to the window in use,
+clipboard copy, grab and focus, the Mac multi-select binding."""
 import re
 import tkinter as tk
 from tkinter import messagebox

@@ -1,4 +1,5 @@
-"""salvage: moved from diskmasher.py (the package split, 2026-12-08)."""
+"""Read → Salvage image: data blocks read raw by our drive code (drive/salv.s) and
+decoded here, GCR included."""
 import os
 import re
 import tempfile

@@ -1,4 +1,5 @@
-"""gui: moved from diskmasher.py (the package split, 2026-12-08)."""
+"""The main window (DiskMasher): menus, the status bar, the disk-change watch, and every
+drive operation as a _verb_noun method with its dialogs."""
 import json
 import math
 import os

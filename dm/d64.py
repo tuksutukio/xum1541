@@ -1,4 +1,5 @@
-"""d64: moved from diskmasher.py (the package split, 2026-12-08)."""
+"""Disk images (.d64) on the Mac, no drive access: analysis (directory, file chains,
+cross-links, hidden data), the texts describing it, and Rebuild's image work."""
 import os
 import subprocess
 import tempfile

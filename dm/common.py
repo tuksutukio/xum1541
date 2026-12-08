@@ -1,4 +1,5 @@
-"""common: moved from diskmasher.py (the package split, 2026-12-08)."""
+"""Shared by every module: prefs, paths (fb/, c1541), image formats, the drive
+command log (~/Library/Logs/diskmasher.log) and the program version."""
 import configparser
 import glob
 import os

@@ -64,8 +64,8 @@ The "UI layout" and "lockup" sections moved here on 2026-10-15 from Claude's per
 ## Version
 
 `program_version()` (Antti, 2026-12-01; the scheme of `~/src/ivt/ivt_version.py`): `VERSION` (major.minor, set by hand
-in `diskmasher.py`: the minor up for a new feature, 1.0 when Antti says so), then the minutes since 1970 (UTC) at
-the last commit that changed `PROGRAM_FILES` (`diskmasher.py`, `drive/`, `fb/`; docs and tests don't count), then
+in `dm/common.py`: the minor up for a new feature, 1.0 when Antti says so), then the minutes since 1970 (UTC) at
+the last commit that changed `PROGRAM_FILES` (`diskmasher.py`, `dm/`, `drive/`, `fb/`; docs and tests don't count), then
 that commit's short id, `+changes` when those files differ from it. Read from git at start (a commit can't hold its
 own id); shown in Help → About and logged at start. **Never rewrite `main`'s history** (no rebase or force-push),
 or versions stop sorting. One exception, on Antti's word (2026-12-08): rewritten once with `git filter-repo` for privacy
@@ -76,8 +76,16 @@ Tested in `tests/test_version.py`.
 
 ## Architecture
 
-Everything is in `diskmasher.py`; `fb/` holds the File Browser boot binaries that "FB-ify disk" and "Sort disk" write
-to disk (`FB_PATHS` maps platform → files).
+The code is in the `dm/` package, one module per area; `./diskmasher.py` only starts it (split from one 6,300-line
+file on 2026-12-08, moves only). Lowest first: `common` (prefs, paths, log, version) → `d64` (image analysis, no
+drive) → `cbm` (the drive layer: opencbm commands, resets, `DRIVE`, disk change, drive memory and jobs, Erase) →
+`health` → `salvage`, and `diredit` (Sort, FB-ify, Make first, Rename, Undo) → `tkutil` → `panes` → `gui` (the
+`DiskMasher` window, about 3,000 lines). **A module reaches another's names through the module** (`cbm.DRIVE`,
+`cbm._run_bounded(…)`), never `from dm.cbm import X`: a global rebound at run time (`DRIVE`, `RESET_COUNT`,
+`STALL_HOOK`) would otherwise be a stale copy, and a test's patch would miss the code. In the tests, `d` is a facade
+over all modules (`tests/_common.py`): reading finds the module that defines a name, setting sets it there.
+`fb/` holds the File Browser boot binaries that "FB-ify disk" and "Sort disk" write to disk (`FB_PATHS` maps
+platform → files); `drive/` our drive code's sources.
 
 - **Classes:** `FilesystemPane` (left: local navigation, image create/browse via `c1541`), `CbmDirPane` (right: parses
   `cbmctrl dir` output), `DiskMasher` (the `tk.Tk` window; menus and every drive operation as a `_verb_noun` method).

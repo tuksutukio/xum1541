@@ -1,4 +1,4 @@
-"""health: moved from diskmasher.py (the package split, 2026-12-08)."""
+"""Disk → Check health: every track read once, without retries, and the verdict."""
 import os
 import tempfile
 

@@ -1,4 +1,5 @@
-"""diredit: moved from diskmasher.py (the package split, 2026-12-08)."""
+"""Directory editing on the drive: Sort, FB-ify and Make first (rewrite_directory),
+Rename, the directory backups and Undo."""
 import glob
 import json
 import os
