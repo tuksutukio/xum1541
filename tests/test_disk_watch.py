@@ -126,10 +126,32 @@ class AfterReset(FakeTools, BusyApp):
 
 
 
+    def test_a_flag_after_a_reset_with_the_drive_empty_is_cleared(self):
+        """2026-12-08: Write image's format refused on an empty drive ended without a
+        listing; the disk put in afterwards brought no dialog."""
+        self.scenario()
+        d._run_bounded(["cbmctrl", "reset"], 5)
+        one = self.write_file("m.bin", bytes([1, 0, 0x10]))
+        d._run_bounded(["cbmctrl", "upload", "8", "0x1c", one], 5)
+        d._NO_DISK.add("8")
+        try:
+            self.app._watch_disk()
+            self.pump(lambda: not self.app._watch_busy)
+            self.root.update()
+            self.assertEqual(self.dialogs, [])
+            self.assertEqual(d.read_disk_flags("8"), (0, 0x10))
+            d._run_bounded(["cbmctrl", "upload", "8", "0x1c", one], 5)    # the disk goes in
+            self.app._watch_disk()
+            self.pump(lambda: not self.app._watch_busy)
+            self.assertEqual(self.dialogs, [1])
+        finally:
+            d._NO_DISK.clear()
+
 class AdapterGone(AfterReset):
     """2026-12-04: the xum1541 went away with the app running; the poll logged a failure
     every second for 11 hours. Now it pauses after DISK_WATCH_FAILS failures in a row."""
-    test_a_flag_set_after_a_reset_is_left_for_the_dos = None     # AfterReset's own test
+    test_a_flag_set_after_a_reset_is_left_for_the_dos = None     # AfterReset's own tests
+    test_a_flag_after_a_reset_with_the_drive_empty_is_cleared = None
     def setUp(self):
         AfterReset.setUp(self)
         for name in ("_show_busy",):

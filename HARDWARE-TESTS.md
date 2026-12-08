@@ -259,3 +259,5 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 
 Tick each with the date and version when seen; delete the line once it's in a dated entry above.
 
+- [ ] Empty drive, Write image with Pre-format (refused), then insert a disk: the disk-change dialog appears
+      (2026-12-08 at e8869f6 it didn't)

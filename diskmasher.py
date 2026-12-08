@@ -3602,11 +3602,18 @@ class DiskMasher(tk.Tk):
                         flags = read_disk_flags(drive)
                         failed = flags is None
                         if flags and flags[0] and RESET_COUNT != resets:
-                            # Set by our own reset, not a disk: ignored until the next listing,
-                            # never cleared. The DOS forgets the disk ID at a reset (00 00) and
-                            # learns it from the BAM on its next command, because of this flag;
-                            # clearing it made every listing fail with 29 DISK ID MISMATCH
-                            # until the disk was reinserted (2026-12-03, after Write image).
+                            # Set by our own reset, not a disk. With a disk in, ignored until
+                            # the next listing, never cleared: the DOS forgets the disk ID at a
+                            # reset (00 00) and learns it from the BAM on its next command,
+                            # because of this flag; clearing it made every listing fail with
+                            # 29 DISK ID MISMATCH until a reinsert (2026-12-03, after Write
+                            # image). With the drive known empty there's no BAM to read, so
+                            # clear it and listen again: otherwise an insertion after an
+                            # operation that ended without a listing went unseen (2026-12-08,
+                            # Write image's format refused on an empty drive).
+                            if drive in _NO_DISK:
+                                clear_disk_flag(drive)
+                                self.after(0, lambda: setattr(self, "_watch_resets", RESET_COUNT))
                             flags = None
             finally:
                 self.after(0, lambda: self._watch_result(drive, flags, failed))
@@ -4703,6 +4710,9 @@ class DiskMasher(tk.Tk):
                         _append("\nWrite failed.\n")
                         prog.title("Write failed")
                         self._set_status("Write failed.")
+                        # The pane shows what's in the drive now, and the listing re-arms the
+                        # disk-change watch after this operation's resets (2026-12-08).
+                        self.after(1500, self.cbm_pane.refresh)
                     prog._finish()
                 self.after(0, done)
 
