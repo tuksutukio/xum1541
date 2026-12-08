@@ -3237,7 +3237,9 @@ class CbmDirPane(ttk.Frame):
         self.no_disk, self.problem = False, None
         disk_name, disk_id, entries, blocks_free = parse_cbm_dir(raw)
         self.disk_name = disk_name     # last disk name read; the header text can say "refreshing…"
-        self.disk_id = disk_id.split()[0] if disk_id else ""   # the ID alone, without the DOS type
+        # The ID alone: its two characters, without the DOS type. Not split(): the Lykia disk
+        # lists it as one field, "2022", and Undo looked for a backup of ID 2022 (2026-12-08).
+        self.disk_id = disk_id[:2] if disk_id else ""
         self._hdr.set(f'{DRIVE}:  "{cbm_display(disk_name)}"  {cbm_display(disk_id)}')
         if blocks_free is not None:
             kb_free = blocks_free * 254 // 1024
