@@ -246,15 +246,15 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   the app (b974c65, 20:41): Write image, then the directory listed at once, no dialog.
 - **2026-12-08, 1541, the xum1541 unplugged with the app idle (e66a766):** three failed reads in 3 s, one "watch
   paused" line, then nothing; the dot grey. Plugged back, Drive → Reset listed DISKNAME, dot green.
+- **2026-12-08, 1541, the flippy's good side, hand tests of the format texts and checks (e66a766):** Write image
+  with Pre-format (`diskname_backup.d64`): "…with 35 tracks…", the after-format check listed the empty DISKNAME,
+  683/683, listed at once. Rebuild with format: asked about the image's NOTES/USERDATA cross-link at 2/0 (the
+  dialog said the same thing twice; fixed after), format, check, write 683/683, read-back 683/683, 13 blocks free (one
+  block more for the separate copy). Disk → Format… HANDTEST,01: title and status say 35 tracks. Test for reuse
+  HANDTEST,01: erase 1–40 in 25 s, the new texts, healthy, 36–40 unformatted. The side is now HANDTEST, empty. Not
+  run on purpose (Antti): Write image with Pre-format on an empty drive (the format bumps the head; `format_check` on an empty drive is tested offline, not Write image end to end).
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
 Tick each with the date and version when seen; delete the line once it's in a dated entry above.
-
-- [ ] Write image with Pre-format: the window says "Formatting the disk in drive 8 with 35 (or 40) tracks…", and
-      the after-format check stops the write when the disk doesn't list under the image's name (empty drive)
-- [ ] Rebuild with format: "Formatting with 35 tracks…", the after-format check passes on a normal disk
-- [ ] Disk → Format…: the window title and status give the track count (35, or 40 with -x)
-- [ ] Test for reuse: "Erasing all 40 tracks, including any old format beyond track 35…" and "Formatting as
-      NAME,ID with 35 tracks…" (the full run on 2026-12-02 used the older wording)
 

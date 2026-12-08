@@ -6019,10 +6019,8 @@ class DiskMasher(tk.Tk):
                 if links:
                     # Ask first (Antti, 2026-11-27: detect, report, and Rebuild asks).
                     a = ask("Cross-linked files",
-                            "\n\n".join(links) + "\n\nRebuild will give each file its own copy of "
-                            "the shared sectors, so the files no longer affect each other. The "
-                            "shared data most likely belonged to only one of them; check both "
-                            "files afterwards.\n\nGo on with Rebuild?")
+                            "\n\n".join(links) + "\n\nThe shared data most likely belonged to "
+                            "only one of them; check both files afterwards.\n\nGo on with Rebuild?")
                     if a is None:
                         return
                     if not a:
