@@ -278,6 +278,9 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   health started and cancelled, Sort and FB-ify dialogs opened and cancelled, Write image and Rebuild dialogs opened
   and cancelled: all as before. File → New image…: Filename `test.xyz`, a click on d64 made it `test.d64` (the
   NameError fixed in 10895e1 had stopped that).
+- **2026-12-09, 1541, the raw error view (fbebfa4, seen on 7b51f4a):** DISKNAME taken out, the dialog's OK: "no
+  readable disk", the dot yellow; a click on the status bar showed the raw `cbmctrl dir 8` 74 line, another click
+  the status again. DISKNAME back in: listed, dot green, a click did nothing.
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
