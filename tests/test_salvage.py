@@ -251,9 +251,19 @@ class Files(unittest.TestCase):
                                "LEVELS": ("partial", 1), "INTRO": ("lost", 0)})
         summary, lines = d.describe_files(rep)
         self.assertEqual(summary, "Files: 1 whole, 1 doubtful, 1 partial, 1 lost.")
-        self.assertIn("partial   LEVELS  PRG  1 of 3 blocks: block 2 (track 4 sector 10) didn't read", lines[2])
-        self.assertIn("1 block kept with a wrong checksum", lines[1])
-        self.assertIn("lost      INTRO   PRG  1 block: block 1", lines[3])
+        # Grouped, problems first, counts aligned, t/s places (Antti, 2026-12-09).
+        self.assertEqual(lines, [
+            "Lost (the first block didn't read):",
+            "  INTRO   PRG    1 block   6/0: no header",
+            "",
+            "Partial (read up to a block that didn't):",
+            "  LEVELS  PRG    1 of 3 blocks   4/10: no sync",
+            "",
+            "Doubtful (every block there, some with a wrong checksum: some bytes may be wrong):",
+            "  NOTES   SEQ    2 blocks   1 block with a wrong checksum",
+            "",
+            "Whole:",
+            "  GAME    PRG    4 blocks"])
 
     def test_the_whole_files_are_saved_byte_for_byte(self):
         img = self.image({(4, 10): 3})

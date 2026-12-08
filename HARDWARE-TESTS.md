@@ -284,6 +284,13 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 - **2026-12-09, 1541 (stock ROM), Salvage after the speeder-ROM question was added (66a580c):** started with no
   question and read; cancelled. The question itself not yet seen (needs a speeder ROM: OPEN.md). A flag read hung
   5 s at 00:21:20 and recovered at once, about when Antti plugged in a USB drive (RetroStash); unconfirmed.
+- **2026-12-09, 1541, Salvage's per-file report on a disk with known damage (d37cd52):** SALVFILES, a test image
+  built with c1541 (7 files: TINY, SMALL, MEDIUM on track 17; LARGE 17→16→15; HUGE 19–22; LAST on 15; NOTES SEQ
+  15→14), written over DISKNAME's side with Write image (94.6 s), then track 15 alone erased with `erase_tracks([15])`
+  from the shell (tracks 14 and 16 still read 21/21, 15 none). Salvage, 11 min 33 s: 662 of 683 sectors; files 4
+  whole, LARGE partial 25 of 40, LAST and NOTES lost, exactly as predicted; the 4 whole files saved, byte-identical
+  to the originals. The list's layout then reworked (grouped, problems first, `15/5` places; Antti), checked on
+  this salvage's image, not yet in the app. The side is now SALVFILES with track 15 erased: tests only until formatted.
 
 ## Hand tests waiting (changed, not yet seen on screen)
 

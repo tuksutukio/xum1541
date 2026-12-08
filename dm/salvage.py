@@ -220,6 +220,12 @@ def salvage_disk(on_track=None, proc_store=None, cancel_event=None, tracks=range
     return res
 
 
+def _short_problem(code):
+    """A read result in a few words, for the per-file list."""
+    return {0x02: "no header", 0x03: "no sync", 0x04: "no data block", 0x05: "checksum wrong",
+            0x09: "header checksum wrong", 0x0B: "wrong disk ID"}.get(code, f"error {code:02X}" if code else "not read")
+
+
 def salvage_files(image):
     """Per-file result of a salvaged image (Antti, 2026-12-09: "per-file results are what's
     most often needed"). Follows the directory from 18/1 and each file's chain through the
@@ -262,12 +268,14 @@ def salvage_files(image):
                 if not valid(ct, cs) or (ct, cs) in f["chain"]:
                     f["state"] = "partial" if f["chain"] else "lost"
                     f["note"] = f"the chain goes wrong after block {len(f['chain'])}"
+                    f["where"] = f"the chain goes wrong after block {len(f['chain'])}"
                     break
                 c = code(ct, cs)
                 if c not in _SALVAGE_KEEP:
                     f["state"] = "partial" if f["chain"] else "lost"
                     f["note"] = (f"block {len(f['chain']) + 1} (track {ct} sector {cs}) didn't read: "
                                  f"{health._sector_problem(c)}")
+                    f["where"] = f"{ct}/{cs}: {_short_problem(c)}"
                     break
                 doubtful += c == 0x05
                 f["chain"].append((ct, cs))
@@ -275,6 +283,7 @@ def salvage_files(image):
             else:
                 if doubtful:
                     f["state"] = "doubtful"
+                    f["where"] = f"{doubtful} block{'s' if doubtful != 1 else ''} with a wrong checksum"
                     f["note"] = (f"{doubtful} block{'s' if doubtful != 1 else ''} kept with a wrong checksum: "
                                  f"some bytes may be wrong")
             out["files"].append(f)
@@ -294,7 +303,9 @@ def file_data(image, chain):
 
 
 def describe_files(rep):
-    """(summary, [lines]) for salvage_files' result."""
+    """(summary, [lines]) for salvage_files' result: grouped by result, problems first, block
+    counts aligned, each problem said once (Antti, 2026-12-09: "the info is good, layout
+    could be better")."""
     if rep["directory"] == "unread":
         return "The directory didn't read, so there's no file list.", []
     states = ("whole", "doubtful", "partial", "lost")
@@ -303,12 +314,23 @@ def describe_files(rep):
         if rep["files"] else "Files: none listed."
     if rep["directory"] == "partial":
         summary += " Part of the directory didn't read: files listed there are missing."
+    heads = {"lost": "Lost (the first block didn't read):", "partial": "Partial (read up to a block that didn't):",
+             "doubtful": "Doubtful (every block there, some with a wrong checksum: some bytes may be wrong):",
+             "whole": "Whole:"}
     width = max((len(f["name"]) for f in rep["files"]), default=0)
     lines = []
-    for f in rep["files"]:
-        got, n = len(f["chain"]), f["blocks"]
-        size = (f"{got} of " if f["state"] == "partial" else "") + f"{n} block{'s' if n != 1 else ''}"
-        lines.append(f"{f['state']:9} {f['name']:{width}}  {f['type']}  {size}" + (f": {f['note']}" if f["note"] else ""))
+    for k in ("lost", "partial", "doubtful", "whole"):
+        group = [f for f in rep["files"] if f["state"] == k]
+        if not group:
+            continue
+        lines += ([""] if lines else []) + [heads[k]]
+        for f in group:
+            n, got = f["blocks"], len(f["chain"])
+            size = (f"{got:>3} of {n}" if k == "partial" else f"{n:>3}") + f" block{'s' if n != 1 else ''}"
+            line = f"  {f['name']:{width}}  {f['type']}  {size}"
+            if f.get("where"):
+                line += f"   {f['where']}"
+            lines.append(line.rstrip())
     return summary, lines
 
 
