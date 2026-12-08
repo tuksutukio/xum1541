@@ -59,7 +59,10 @@ in `diskmasher.py`: the minor up for a new feature, 1.0 when Antti says so), the
 the last commit that changed `PROGRAM_FILES` (`diskmasher.py`, `drive/`, `fb/`; docs and tests don't count), then
 that commit's short id, `+changes` when those files differ from it. Read from git at start (a commit can't hold its
 own id); shown in Help → About and logged at start. **Never rewrite `main`'s history** (no rebase or force-push),
-or versions stop sorting. Record the version (About, or the log's start line) with hardware test results.
+or versions stop sorting. One exception, on Antti's word (2026-12-08): rewritten once with `git filter-repo` for privacy
+(OPEN.md out of the history, the author address made the GitHub noreply one, local paths masked). Commit times
+were kept, so versions still sort, but every commit id changed: ids recorded before then (logs, notes outside the
+repo) name the old commits. The old history is kept locally as a bundle, not on GitHub. Record the version (About, or the log's start line) with hardware test results.
 Tested in `tests/test_version.py`.
 
 ## Architecture
