@@ -271,6 +271,9 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   out: stopped after track 6 (20/21 read). Again, put straight back in: stopped after track 6 too (10/21 read, the
   latch caught it). Afterwards the stopped track's wording was changed (no "no answer" line in the health check;
   Salvage names the track as taken out), not yet seen on screen.
+- **2026-12-08, 1541, DISKNAME, the package split seen running (edacfdb):** start (detect, listing), Help → About
+  (0.1.29946103), the left pane (folders, a .d64 selected), Check health's dialog opened and cancelled, Drive → Reset:
+  all as before.
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
