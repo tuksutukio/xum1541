@@ -197,7 +197,12 @@ platform → files); `drive/` our drive code's sources.
   Cancel or a pulled disk, whose unread tracks would look like losses), `salvage_files` follows the directory and
   each chain through what was read: whole, doubtful (a block kept with a wrong checksum), partial (N of M blocks,
   and where it broke) or lost; `save_whole_files` writes the whole PRG/SEQ/USR files to `<image>-files/` next to
-  the image, named as `cbmread` names them. Next: a track × sector map, shared with Check health (OPEN.md).
+  the image, named as `cbmread` names them. **Track map (2026-12-09):** in the Salvage and Check health windows
+  each track is a row of one ASCII character per sector (`health.map_row`: `.` read, `h` no header, `s` no sync, `d`
+  no data block, `c` checksum, `k` header checksum, `i` disk ID, `x` other), good in the text colour, bad in red
+  (the window's `bad` tag; `_append` takes [(text, bad)] pieces); Salvage's row grows sector by sector
+  (`on_sector`), Check health's comes per track (one `d64copy` each); the per-track detail lines are gone.
+  Next: the map on demand for an image with an error table (OPEN.md).
 - **Drive code only on a known ROM (`drive_rom_problem`, 2026-12-02, Antti):** before erase.s or salv.s is
   uploaded, the ROM bytes they jump into (`ROM_ENTRIES`: SYNC `$F556`, the job exit `$F969`) must match; they are
   the same in all six 1540/1541/1541-II/1570/1571 ROMs VICE ships. Anything else is refused, nothing run.

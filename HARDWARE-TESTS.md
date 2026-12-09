@@ -291,6 +291,9 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   whole, LARGE partial 25 of 40, LAST and NOTES lost, exactly as predicted; the 4 whole files saved, byte-identical
   to the originals. The list's layout then reworked (grouped, problems first, `15/5` places; Antti), checked on
   this salvage's image, not yet in the app. The side is now SALVFILES with track 15 erased: tests only until formatted.
+- **2026-12-09, 1541, SALVFILES, the track map in Salvage (1747be6, then 0d02cf8+b3a5f58):** one row per track, red
+  `s` across track 15, counts aligned; the grouped file list and the new ending ("Saved the image … and the 4 whole
+  files …" once, at the end). The second run with the row growing sector by sector: "looking good" (Antti).
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
