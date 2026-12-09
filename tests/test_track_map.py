@@ -2,7 +2,7 @@
 track, one ASCII character per sector, bad ones red; the counts line up whatever the zone."""
 import unittest
 
-from _common import d
+from _common import d, make_d64
 
 
 def text(pieces):
@@ -35,6 +35,36 @@ class Rows(unittest.TestCase):
     def test_the_legend_fits_the_window(self):
         for line in d.MAP_LEGEND.splitlines():           # 680 px holds ~81 chars of Menlo 10
             self.assertLessEqual(len(line), 80)
+
+
+class OnDemand(unittest.TestCase):
+    """The map for an image in the left pane (salvage.image_map), from its error table."""
+
+    def test_no_error_table_no_map(self):
+        self.assertIsNone(d.image_map(make_d64()))
+        self.assertIsNone(d.image_map(make_d64(tracks=40)))
+
+    def test_rows_and_the_file_report(self):
+        img = make_d64(files=[{"name": "GOOD", "sectors": [(1, 0), (1, 1)]},
+                              {"name": "BROKEN", "sectors": [(2, 0), (2, 1)]}],
+                       errors={(2, 1): 0x03, (15, 3): 0x03})   # BROKEN's second block: no sync
+        out = d.image_map(img)
+        t = text(out)
+        self.assertIn("Track  2  .s" + "." * 19 + "  20/21\n", t)
+        self.assertIn("Track 15  ...s" + "." * 17 + "  20/21\n", t)
+        self.assertIn("Track 35  " + "." * 17, t)
+        self.assertNotIn("Track 36", t)
+        self.assertNotIn("blank not read", t)
+        self.assertIn("Files: 1 whole, 1 partial.", t)
+        self.assertIn("BROKEN", t)
+        self.assertEqual(red(out), "ss")
+
+    def test_forty_tracks_and_unread_sectors(self):
+        img = make_d64(tracks=40, errors={(39, s): 0x00 for s in range(17)})
+        t = text(d.image_map(img))
+        self.assertIn("Track 40  ", t)
+        self.assertIn("Track 39  " + " " * 21 + "   0/17\n", t)
+        self.assertIn("blank not read", t)
 
 
 if __name__ == "__main__":

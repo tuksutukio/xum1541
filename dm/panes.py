@@ -12,6 +12,7 @@ from tkinter import messagebox
 
 from dm import cbm
 from dm import common
+from dm import salvage
 from dm import tkutil
 
 
@@ -226,12 +227,22 @@ class FilesystemPane(ttk.Frame):
         tkutil._take_focus(dlg)
         dlg.geometry("480x340")      # placed by _center_dialog
 
-        ttk.Button(dlg, text="Close", command=dlg.destroy).pack(side="bottom", pady=6)
+        # The track map on demand (Antti, 2026-12-09): for an image with an error table (a
+        # Salvage or a read with errors kept), Track map shows each sector's result and the
+        # per-file report in place of the listing; the button goes back. Greyed without one.
+        btn_row = ttk.Frame(dlg)
+        btn_row.pack(side="bottom", pady=6)
+        note = ttk.Label(dlg, text="", foreground="gray")
+        note.pack(side="bottom")
+        map_btn = ttk.Button(btn_row, text="Track map", state="disabled")
+        map_btn.pack(side="left", padx=6)
+        ttk.Button(btn_row, text="Close", command=dlg.destroy).pack(side="left", padx=6)
 
         frame = ttk.Frame(dlg)
         frame.pack(fill="both", expand=True, padx=6, pady=(6, 0))
         txt = tk.Text(frame, font=("Menlo", 11), state="disabled",
                       relief="flat", bd=0, highlightthickness=0, wrap="none")
+        txt.tag_configure("bad", foreground="#e5484d")
         vsb = ttk.Scrollbar(frame, orient="vertical", command=txt.yview)
         txt.configure(yscrollcommand=vsb.set)
         vsb.pack(side="right", fill="y")
@@ -240,6 +251,28 @@ class FilesystemPane(ttk.Frame):
         _noise = re.compile(
             r'^(OPENCBM:|D\d{2} disk image |Unit \d+ drive \d+:|Loading directory image|/\S+$)',
             re.IGNORECASE)
+        view = {"listing": "", "map": None, "showing": "listing"}
+
+        def _show(which):
+            view["showing"] = which
+            txt.configure(state="normal")
+            txt.delete("1.0", tk.END)
+            if which == "map":
+                txt.configure(font=("Menlo", 10))
+                for piece, bad in view["map"]:
+                    txt.insert(tk.END, piece, ("bad",) if bad else ())
+                # 81 characters of Menlo 10 need about 680 px (the progress windows' width)
+                w, h = dlg.winfo_width(), dlg.winfo_height()
+                if w < 720 or h < 600:
+                    dlg.geometry(f"{max(w, 720)}x{max(h, 600)}")
+                map_btn.configure(text="Directory")
+            else:
+                txt.configure(font=("Menlo", 11))
+                txt.insert("1.0", view["listing"])
+                map_btn.configure(text="Track map")
+            txt.configure(state="disabled")
+
+        map_btn.configure(command=lambda: _show("listing" if view["showing"] == "map" else "map"))
 
         def _run():
             try:
@@ -249,10 +282,20 @@ class FilesystemPane(ttk.Frame):
                 output = "\n".join(lines).strip() or r.stderr.strip() or "(no output)"
             except Exception as e:
                 output = str(e)
+            try:
+                with open(path, "rb") as f:
+                    image_map = salvage.image_map(f.read()) if path.lower().endswith(".d64") else None
+            except Exception:
+                image_map = None
+
             def _fill():
-                txt.configure(state="normal")
-                txt.insert("1.0", output)
-                txt.configure(state="disabled")
+                view["listing"], view["map"] = output, image_map
+                _show("listing")
+                if image_map is not None:
+                    map_btn.configure(state="normal")
+                else:
+                    note.configure(text="No track map: the image has no error table "
+                                        "(no per-sector results).")
             try:
                 dlg.after(0, _fill)
             except Exception:

@@ -341,6 +341,36 @@ def describe_files(rep):
     return summary, lines
 
 
+def error_codes(image):
+    """{track: [code per sector]} from a .d64's error table (Salvage's, Check health's or
+    another tool's), or None for an image without one."""
+    if len(image) not in (175531, 197376):
+        return None
+    tracks = 40 if len(image) == 197376 else 35
+    errs = image[sum(d64.SECTORS_PER_TRACK[:tracks]) * 256:]
+    return {t: list(errs[d64._blk(t, 0):d64._blk(t, 0) + d64.SECTORS_PER_TRACK[t - 1]])
+            for t in range(1, tracks + 1)}
+
+
+def image_map(image):
+    """The track map and the per-file report for an image with an error table, as [(text,
+    bad)] pieces for a Text widget (the left pane's image window, on demand: Antti,
+    2026-12-09); None without a table. Blank means a sector no read reached (Salvage
+    cancelled, a pulled disk)."""
+    codes = error_codes(image)
+    if codes is None:
+        return None
+    out = [(health.MAP_LEGEND + "\n", False)]
+    if any(0 in c for c in codes.values()):
+        out.append(("  blank not read\n", False))
+    out.append(("\n", False))
+    for t, c in codes.items():
+        out += health.map_row(t, c)
+    fsum, flines = describe_files(salvage_files(image))
+    out.append((f"\n{fsum}\n" + ("\n" + "\n".join(flines) + "\n" if flines else ""), False))
+    return out
+
+
 def save_whole_files(rep, image, folder):
     """Write the whole files (PRG, SEQ, USR) into folder, named as cbmread names them
     (lower case, the type as extension). Returns the paths written."""
