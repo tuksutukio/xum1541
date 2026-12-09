@@ -55,6 +55,17 @@ class InTheAppMenu(unittest.TestCase):
         self.assertIn('name="apple"', src)
         self.assertIn("self._reset_prefs", src)
 
+    def test_help_opens_the_user_guide(self):
+        import inspect
+        self.assertIn('"tk::mac::ShowHelp", self._show_help', inspect.getsource(d.DiskMasher._build_menubar))
+        url = d.DiskMasher.USER_GUIDE_URL
+        self.assertTrue(url.endswith("/blob/main/USER-GUIDE.md"))
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.assertTrue(os.path.exists(os.path.join(here, "USER-GUIDE.md")))
+        with mock.patch("webbrowser.open") as op:
+            d.DiskMasher._show_help(d.DiskMasher)
+        op.assert_called_once_with(url)
+
 
 if __name__ == "__main__":
     unittest.main()

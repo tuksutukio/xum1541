@@ -1,5 +1,9 @@
 # Diskmasher user guide
 
+> **This guide follows the `main` branch, the current release.** Help → Diskmasher Help always opens this
+> version, so if your copy of Diskmasher is older, some of what's described here may not be in it yet. Help →
+> About shows which version you have; `git pull` in your clone brings it up to date.
+
 Diskmasher moves software between your Mac and real Commodore floppy disks, through an xum1541 USB adapter and a
 1541, 1570 or 1571 drive. This guide covers every feature: what it does, how to use it, and what its checks and
 messages mean. For installation requirements, see [README.md](README.md).
@@ -419,7 +423,10 @@ the entries that are on the disk now (and scratches the added FB files), with th
 - **File → Move to Trash… (⌘⌫):** moves the selected files and folders to the macOS Trash, after a confirmation
   that lists them (with how many items each folder holds). **OK** is the default. Use the Finder's Put Back to undo.
   Copying, moving and renaming are left to the Finder.
-- **Look inside an image:** double-click a `.d64`, `.d71` or `.d81` to see its directory (needs VICE).
+- **Look inside an image:** double-click a `.d64`, `.d71` or `.d81` to see its directory (needs VICE). For a `.d64`
+  that keeps each sector's read result (an error table: a Salvage, or a read that kept its errors), **Track map**
+  shows them as the map Salvage draws, one row per track, problems in red, followed by which files are whole,
+  partial or lost. **Directory** goes back. Without an error table the button is greyed out.
 - **Read to image…** (in the **← Read** menu): reads the selected files from the drive straight into the image
   selected in the left pane (needs VICE). It checks first that the image is writable and has room.
 
@@ -435,6 +442,11 @@ that the drive answers. The status bar then shows one of three results:
 - **"no drive answers":** check the drive's power and the cable between drive and xum1541.
 - **"xum1541 unresponsive — replug USB cable":** unplug the xum1541's USB cable and plug it in again. If that isn't
   enough, also switch the drive off and on.
+
+**Quitting while an operation runs** (the window's close button or ⌘Q) asks first; **No** is the default. Quit
+anyway stops the operation the way Cancel does, resets the bus, and then closes, so nothing is left holding the
+xum1541. A disk being written is left half-written. While a directory is being written (Sort, FB-ify, Make first,
+Rename, Undo), Diskmasher won't quit until it's done, just as Cancel is off then.
 
 ### `74, DRIVE NOT READY`
 
@@ -464,6 +476,15 @@ the version number, then a number that grows with every change to the program, a
 Diskmasher starts, so a log excerpt always says which version it came from. Mention the version when you report a
 problem.
 
+**Help → Diskmasher Help** (⌘?) opens this guide in your browser.
+
+### When the window is lost
+
+**Diskmasher → Reset Window and Preferences** puts the window back at its first size and place, in front, and
+forgets the other settings: the divider goes back, the left pane goes to your home folder, and the start-up warning
+shows again at the next start. It asks nothing first, because the menu bar is what you can still reach when the
+window is off on a display that's no longer there.
+
 ## The disk check and 40-track disks
 
 Some disks were formatted for 40 tracks instead of the standard 35. You can't tell by looking, and a 35-track copy
@@ -483,8 +504,8 @@ What the check can find:
 
 ## Where Diskmasher keeps things
 
-- **Settings** (window size, divider position, drive, checkbox defaults, whether the start-up warning about
-  old disks is shown):
+- **Settings** (window size, divider position, drive, the left pane's folder, whether the start-up warning about
+  old disks is shown; **Reset Window and Preferences** clears them):
   `~/.config/diskmasher/prefs.ini`
 - **Drive command log:** `~/Library/Logs/diskmasher.log`; the previous one is `diskmasher.log.1`.
 - **Directory backups from Make first, Sort and FB-ify:**

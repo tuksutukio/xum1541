@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import ttk
 from tkinter import messagebox
 from tkinter import font as tkfont
@@ -136,8 +137,17 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
             # ⌘Q and Diskmasher → Quit: the same path as the window's close button, so they
             # save the prefs and ask while an operation runs (Antti, 2026-12-09).
             self.createcommand("tk::mac::Quit", self._on_close)
+            # Help → Diskmasher Help (⌘?): Tk's standard Help item calls this (Antti, 2026-12-09:
+            # a missing Help is what's annoying in many open-source and scene productions).
+            self.createcommand("tk::mac::ShowHelp", self._show_help)
         except tk.TclError:
             pass
+
+    USER_GUIDE_URL = "https://github.com/tuksutukio/xum1541/blob/main/USER-GUIDE.md"
+
+    def _show_help(self):
+        """The user guide on GitHub, `main`'s copy, in the default browser."""
+        webbrowser.open(self.USER_GUIDE_URL)
 
     def about_text(self):
         v = self.version
