@@ -95,6 +95,11 @@ platform → files); `drive/` our drive code's sources.
   `cbmctrl dir` output), `DiskMasher` (the `tk.Tk` window; menus, and every drive operation as a `_verb_noun` method from its mixin).
 - **Threading rule:** all opencbm/`c1541` calls run in `threading.Thread(daemon=True)`; UI updates go back to the Tk
   thread only via `self.after(0, …)`. Keep that pattern; Tk isn't thread-safe.
+- **Quitting during an operation (`_on_close`, 2026-12-09, Antti):** the close button and ⌘Q (`tk::mac::Quit`)
+  ask while `_ops > 0` (default No); Quit anyway runs Cancel's steps on every registered window
+  (`_cancellables`: cancel set, `_stop_proc`, up to 10 s for the workers, `cbmctrl reset`), then saves the prefs
+  and closes; during a directory write (`enter_critical`) it refuses. Both progress UIs register themselves.
+  Tested in `tests/test_quit.py`; on the 1541, HARDWARE-TESTS.md 2026-12-09.
 - **Two progress UIs, one Cancel sequence.** Both return a `proc_store` (`[None]`, the running Popen in slot 0) and
   a `cancel_event`, and both cancel through `_cancel_and_recover`:
   - `_make_task_dialog`: small modal, used for per-file operations (read, write, scratch, sort, FB-ify,

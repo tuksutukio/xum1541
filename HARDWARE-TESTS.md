@@ -294,6 +294,11 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
 - **2026-12-09, 1541, SALVFILES, the track map in Salvage (1747be6, then 0d02cf8+b3a5f58):** one row per track, red
   `s` across track 15, counts aligned; the grouped file list and the new ending ("Saved the image … and the 4 whole
   files …" once, at the end). The second run with the row growing sector by sector: "looking good" (Antti).
+- **2026-12-09, 1541, SALVFILES, quitting during an operation (073ca34):** idle, ⌘Q and the red button quit at
+  once; during Check health both asked, No carried on; Quit anyway: once SIGTERM to the running `d64copy` (track
+  9), reset, gone in 1 s; once between tracks, reset, gone in 2 s; SALVFILES listed after a restart, no replug.
+  The "Quitting…" status was too brief to see. While Check health's options dialog is open (modal), macOS greys
+  the red button and ⌘Q does nothing.
 
 ## Hand tests waiting (changed, not yet seen on screen)
 
