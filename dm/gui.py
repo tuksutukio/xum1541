@@ -1,6 +1,7 @@
 """The main window (DiskMasher): menus, the status bar, the disk-change watch, and the
 machinery every drive operation shares. The operations themselves, one _verb_noun method
 each with its dialogs, are in the ops_*.py mixins."""
+import configparser
 import os
 import sys
 import threading
@@ -29,6 +30,7 @@ from dm import tkutil
 class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_dir.DirOps,
                  ops_rebuild.RebuildOps, tk.Tk):
     def __init__(self):
+        tkutil.set_app_name("Diskmasher")    # the menu bar's name, not "Python"
         super().__init__()
         self.title("Diskmasher")
         # Every dialog opens centered on the main window (Antti, 2026-12-01: they opened at
@@ -61,7 +63,7 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
         self._watch_fails = 0           # failed reads in a row
         self._watch_paused = False      # the drive stopped answering: no polls until a listing
         self.after(cbm.DISK_WATCH_EVERY, self._watch_disk)
-        self.geometry("1100x660+120+80")
+        self.geometry(self.DEFAULT_GEOMETRY)
         self.minsize(750, 420)
         self._build_toolbar()
         self._build_panes()
@@ -112,10 +114,19 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
         except tk.TclError:
             pass
 
+    DEFAULT_GEOMETRY = "1100x660+120+80"
+
     def _build_menubar(self):
         """The macOS menu bar: Help → About Diskmasher. The drive and file menus stay in the
         window. The app menu's own About item opens the same dialog (tkAboutDialog)."""
         menubar = tk.Menu(self)
+        # The app menu (named "apple" for Tk): its own items come after About. The reset is
+        # here because the menu bar stays reachable when the window is lost on a display
+        # that's gone (Antti, 2026-12-09).
+        app_menu = tk.Menu(menubar, name="apple", tearoff=False)
+        app_menu.add_separator()
+        app_menu.add_command(label="Reset Window and Preferences", command=self._reset_prefs)
+        menubar.add_cascade(menu=app_menu)
         help_menu = tk.Menu(menubar, name="help", tearoff=False)
         help_menu.add_command(label="About Diskmasher", command=self._show_about)
         menubar.add_cascade(label="Help", menu=help_menu)
@@ -184,6 +195,35 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
         ttk.Button(row, text="OK", command=ok, default="active").pack(side="right")
         dlg.bind("<Return>", ok)
         dlg.protocol("WM_DELETE_WINDOW", ok)
+
+    def _reset_prefs(self):
+        """App menu → Reset Window and Preferences: the prefs file emptied and applied at once
+        (a reset at the next start would be overwritten by the window saved at quit): the
+        window back to its first size and place, the split to where a first start puts it,
+        the left pane to the home folder, "Before you start" shown at the next start, the
+        saved drive unit gone. No question first: a question box hangs on the window, which
+        may be the thing that's lost; nothing here touches a disk."""
+        common._save_prefs(configparser.ConfigParser())
+        common.log_event("--- Window and preferences reset")
+        self.deiconify()
+        self.geometry(self.DEFAULT_GEOMETRY)
+        self.lift()
+        self.focus_force()
+
+        def split():
+            try:
+                right = self._paned.panes()[1]
+                self._paned.sashpos(0, self.winfo_width() - self.nametowidget(right).winfo_reqwidth())
+            except Exception:
+                pass
+        self.after(100, split)
+        where = ""
+        if self._local_ops:
+            where = " The left pane stays where it is until the operation using it has finished."
+        else:
+            self.fs_pane._path = common.START_DIR
+            self.fs_pane._load()
+        self._set_status("Window and preferences reset; \"Before you start\" shows at the next start." + where)
 
     def _restore_prefs(self):
         cfg = common._load_prefs()

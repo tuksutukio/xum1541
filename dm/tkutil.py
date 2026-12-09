@@ -1,6 +1,9 @@
 """Small Tk helpers the windows share: messageboxes attached to the window in use,
 clipboard copy, grab and focus, the Mac multi-select binding."""
+import ctypes
+import ctypes.util
 import re
+import sys
 import tkinter as tk
 from tkinter import messagebox
 
@@ -97,3 +100,34 @@ def _deselect_if_empty(lb, click_y, update_fn):
 def _safe_filename(name):
     """Strip characters unsafe for local filenames."""
     return re.sub(r'[/\\:*?"<>|]', '_', name)
+
+
+def set_app_name(name):
+    """macOS: the menu bar says `name` instead of "Python" (Antti, 2026-12-09). The name comes
+    from the bundle the interpreter runs in (Python.app); without an app of our own, the
+    bundle's CFBundleName is changed in memory through the Objective-C runtime (ctypes,
+    stdlib only). Call before Tk starts. Does nothing elsewhere or if anything fails."""
+    if sys.platform != "darwin":
+        return
+    try:
+        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))
+        ctypes.cdll.LoadLibrary(ctypes.util.find_library("Foundation"))
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.sel_registerName.restype = ctypes.c_void_p
+        send = objc.objc_msgSend
+        send.restype = ctypes.c_void_p
+
+        def msg(obj, sel, *args):
+            send.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_void_p] * len(args)
+            return send(obj, objc.sel_registerName(sel), *args)
+
+        def nsstr(text):
+            send.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p]
+            return send(objc.objc_getClass(b"NSString"), objc.sel_registerName(b"stringWithUTF8String:"),
+                        text.encode())
+
+        info = msg(msg(objc.objc_getClass(b"NSBundle"), b"mainBundle"), b"infoDictionary")
+        if info:
+            msg(info, b"setObject:forKey:", nsstr(name), nsstr("CFBundleName"))
+    except Exception:
+        pass
