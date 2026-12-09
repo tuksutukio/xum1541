@@ -214,7 +214,19 @@ looks for the sector's header by its track and sector number only, and reads the
 the drive's checks. So a damaged header no longer hides an intact sector behind it, a dead directory track doesn't
 stop anything, and the Mac sees exactly what the drive read. Nothing is written to the disk. About 15 minutes.
 
-- It saves `<name>_salvage.d64` in the left pane's folder, with an error table marking what didn't read.
+- **While it runs** the window draws a map, one row per track and one character per sector as each is read: `.`
+  for a sector that read, and in red what went wrong: `h` no header, `s` no sync, `d` no data block, `c` wrong
+  checksum, `k` wrong header checksum, `i` wrong disk ID, `x` anything else. The legend is at the top.
+- It saves `<name>_salvage.d64` in the left pane's folder, with an error table marking what didn't read. The
+  map can be seen again later: double-click the image in the left pane and click **Track map**.
+- **Which files survived:** after a complete run, the report follows the directory and every file's chain
+  through what was read, and lists the files grouped as **lost** (the first block didn't read), **partial** (read
+  up to a block that didn't, with where it broke, e.g. `15/0: no sync`), **doubtful** (every block there, some
+  kept with a wrong checksum) and **whole**. The whole PRG, SEQ and USR files are saved as ordinary files in
+  `<name>_salvage-files/` next to the image, ready to use. After a Cancel there's no file report: the tracks not
+  yet read would look like losses.
+- **If the disk is taken out** during the salvage (1541 and 1570), it stops at that track and says so; that
+  track's sectors are counted as not read.
 - A sector that doesn't read is tried again, up to nine times. When three reads in a row fail in exactly the
   same way, the damage is fixed and further tries stop.
 - A sector that was found but failed its checksum on every try is **kept** and marked (code 5,
@@ -222,8 +234,10 @@ stop anything, and the Mac sees exactly what the drive read. Nothing is written 
   tries, the bytes most of them agree on are kept. The report counts these sectors apart.
 - The raw reads of every sector that didn't read cleanly are saved for later analysis, in
   `~/Library/Application Support/Diskmasher/salvage-raw/`.
-- Only 1541, 1570 and 1571 drives with a standard ROM: before running its routine, Diskmasher checks the bytes
-  of the drive's ROM that the routine relies on, and refuses otherwise (Erase does the same).
+- **Drive ROM:** works with 1541, 1570 and 1571 drives. Before running its routine, Diskmasher checks the drive's
+  ROM. A stock Commodore ROM runs without a question. A speeder ROM (JiffyDOS, DolphinDOS, SpeedDOS and the like)
+  changes code the routine works with, so Diskmasher asks first (**No** is the default): it hasn't been tested
+  with one. A ROM it doesn't recognise at all is refused.
 - Don't expect files to load from the image if the directory or a file's chain was lost: what you get is the
   sectors, for whatever can be pieced together from them.
 
@@ -273,7 +287,11 @@ alone leaves the old tracks 36–40 in place, and the drive still finds them.
 
 - A write-protected disk is refused before anything is written.
 - Afterwards the disk is checked: for "Tracks 36–40 only" the result should say the disk now checks as 35-track.
-- Erase works with 1541, 1570 and 1571 drives. A small routine of Diskmasher's own runs inside the drive for it.
+- Erase uses a small routine of Diskmasher's own that runs in the drive's memory.
+- **Drive ROM:** works with 1541, 1570 and 1571 drives. Before running its routine, Diskmasher checks the drive's
+  ROM. A stock Commodore ROM runs without a question. A speeder ROM (JiffyDOS, DolphinDOS, SpeedDOS and the like)
+  changes code the routine works with, so Diskmasher asks first (**No** is the default): it hasn't been tested
+  with one. A ROM it doesn't recognise at all is refused.
 - Cancel stops after the current track; that track may be partly erased. Erase again to finish.
 
 ### Check a disk's health
@@ -290,9 +308,10 @@ None of them makes a damaged disk work again, or brings back what a bad sector h
 
 **Disk → Check health…** reads every sector of the disk once, one track at a time, with the drive's retries
 turned off, so weak sectors show up as errors instead of being read on a later try. Nothing is written. It
-takes about 5 minutes; a damaged disk takes longer. The result lists the bad sectors per track with the drive's
-error for each (for example `23, READ ERROR (checksum)`, or `21, READ ERROR (no sync)` for a sector or track
-that has lost its format). A disk with any bad sector shouldn't be trusted with data.
+takes about 5 minutes; a damaged disk takes longer. The window draws the same map as Salvage, one row per track
+as it's read, bad sectors in red with a letter for what went wrong (`c` checksum, `s` no sync for a sector or
+track that has lost its format, and so on; the legend is at the top). A disk with any bad sector shouldn't be
+trusted with data.
 
 **A check is itself a full pass over the disk,** and on a fragile disk any pass can be the last. If its contents
 matter, read it to an image first ([Read image](#read-a-disk-to-an-image), or
@@ -313,13 +332,15 @@ matter, read it to an image first ([Read image](#read-a-disk-to-an-image), or
   they read fine but the disk's BAM is a plain 35-track one, they're **left over from an earlier 40-track
   format** (a 35-track format, even with Demagnetize, doesn't touch them): the check says so and judges the
   disk as 35-track.
+- **If the disk is taken out or swapped** during the check, it stops at that track and says which happened; that
+  track isn't counted.
 - Cancel stops after the current track.
 
 **Disk → Test for reuse…** erases every track, formats the disk with the name and ID you give (35 or 40 tracks,
 `cbmforng -x`), then runs the same check. **Everything on the disk is lost, and nothing can be salvaged
 afterwards.** It answers one question: will this disk hold new data? A disk whose format was damaged (for
 example by an interrupted write) often passes; if bad sectors remain, the surface itself is the problem: dirt, a
-mark or wear. About 8 minutes.
+mark or wear. About 8 minutes. On a drive with a speeder ROM it asks first, as Erase does.
 
 - **A disk rejected after an earlier failed format deserves a second chance:** test it here before throwing it
   away. Of four old flippy sides once marked "bad", three were sound (2026-12-02); a format that skips the head
@@ -447,6 +468,12 @@ that the drive answers. The status bar then shows one of three results:
 anyway stops the operation the way Cancel does, resets the bus, and then closes, so nothing is left holding the
 xum1541. A disk being written is left half-written. While a directory is being written (Sort, FB-ify, Make first,
 Rename, Undo), Diskmasher won't quit until it's done, just as Cancel is off then.
+
+### What the drive actually said
+
+When the status bar reports a problem, **click it** to see the raw error behind it: what the drive, opencbm or
+the xum1541 said, for example `cbmctrl dir 8: 29, disk id mismatch,18,01`. Click again to get the status back.
+Nothing happens when there's no error since the last operation started.
 
 ### `74, DRIVE NOT READY`
 
