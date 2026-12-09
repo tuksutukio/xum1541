@@ -42,6 +42,10 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
         self._ops = 0
         self._local_ops = 0             # of those, operations using the left pane's folder
         self._op_label = ""
+        # Cancel handles of the running operation windows, for Quit (_on_close): dicts with
+        # running(), proc_store, cancel_event and critical() (a directory write is under way).
+        self._cancellables = []
+        self._quitting = False
         self._have_drives = False       # set by detect and Cancel's bus check
         self._multi_drives = False      # the last detect found more than one drive
         self._stalls_at_start = cbm.STALL_COUNT
@@ -118,6 +122,9 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
         self.configure(menu=menubar)
         try:
             self.createcommand("tkAboutDialog", self._show_about)
+            # ⌘Q and Diskmasher → Quit: the same path as the window's close button, so they
+            # save the prefs and ask while an operation runs (Antti, 2026-12-09).
+            self.createcommand("tk::mac::Quit", self._on_close)
         except tk.TclError:
             pass
 
@@ -199,6 +206,53 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
                     pass
 
     def _on_close(self):
+        """The close button, ⌘Q and Quit. While a drive operation runs, ask first (Antti,
+        2026-12-09); Quit anyway stops it the way Cancel does before the window goes, so a
+        d64copy can't outlive the app holding the xum1541. A directory write can't be cut."""
+        if self._quitting:
+            return
+        if self._ops:
+            live = [c for c in self._cancellables if c["running"]()]
+            if any(c["critical"]() for c in live):
+                messagebox.showinfo("Can't quit now",
+                    f"{self._op_label} is writing the disk's directory, which can't be stopped "
+                    f"half-way.\n\nQuit again when it has finished.", parent=self)
+                return
+            if not messagebox.askyesno("An operation is running",
+                    f"{self._op_label} is still running. Quitting now stops it mid-way: a "
+                    f"disk being written is left half-written.\n\nQuit anyway?",
+                    icon="warning", default="no", parent=self):
+                return
+            self._quit_after_stopping(live)
+            return
+        self._save_window_prefs()
+        self.destroy()
+
+    def _quit_after_stopping(self, live):
+        """Quit anyway: Cancel's steps without the window work: every cancel set, the running
+        tool stopped (SIGTERM, then SIGKILL after 3 s), up to 10 s for the workers to end,
+        `cbmctrl reset`, and then the window goes."""
+        self._quitting = True
+        common.log_event(f"--- Quit during {self._op_label}: stopping it")
+        self._set_status(f"Quitting — stopping {self._op_label}…")
+        for c in live:
+            c["cancel_event"].set()
+
+        def _run():
+            for c in live:
+                cbm._stop_proc(c["proc_store"][0])
+            deadline = time.monotonic() + 10
+            while self._ops and time.monotonic() < deadline:
+                time.sleep(0.2)
+            r = cbm._run_bounded(["cbmctrl", "reset"], 5)
+            while r is not None and "LIBUSB_ERROR_ACCESS" in (r[1] or "") and time.monotonic() < deadline + 5:
+                time.sleep(1)
+                r = cbm._run_bounded(["cbmctrl", "reset"], 5)
+            common.log_event("--- Quit")
+            self.after(0, lambda: (self._save_window_prefs(), self.destroy()))
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _save_window_prefs(self):
         cfg = common._load_prefs()
         if "window" not in cfg:
             cfg["window"] = {}
@@ -210,7 +264,6 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
         except Exception:
             pass
         common._save_prefs(cfg)
-        self.destroy()
 
     def _build_toolbar(self):
         pass
@@ -691,6 +744,9 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
             self.after(0, _apply)
 
         set_msg.enter_critical = enter_critical
+        self._cancellables = [c for c in getattr(self, "_cancellables", []) if c["running"]()] + [dict(
+            running=lambda: bool(dlg.winfo_exists()), proc_store=proc_store,
+            cancel_event=cancel_event, critical=lambda: crit["on"])]
         return set_msg, dlg.destroy, cancel_event, proc_store
 
     def _cancel_and_recover(self, proc_store, cancel_event):
@@ -917,6 +973,9 @@ class DiskMasher(ops_files.FileOps, ops_image.ImageOps, ops_disk.DiskOps, ops_di
             close_btn.configure(state="normal")
 
         prog._finish = _finish
+        self._cancellables = [c for c in getattr(self, "_cancellables", []) if c["running"]()] + [dict(
+            running=lambda: bool(prog.winfo_exists()) and not finished[0], proc_store=proc_store,
+            cancel_event=cancel_event, critical=lambda: False)]
 
         return prog, pbar, close_btn, _append, proc_store, cancel_event
 
