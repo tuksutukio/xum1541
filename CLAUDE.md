@@ -58,7 +58,11 @@ The "UI layout" and "lockup" sections moved here on 2026-10-15 from Claude's per
   (xum1541 + a drive), so say what's untested and ask Antti to try it. No build step; the one lint is `tools/check_names.py` (names that resolve to nothing), run by `tests/test_names.py`.
 - External tools: opencbm via Homebrew (`cbmctrl`, `cbmwrite`, `cbmread`, `d64copy`, `cbmforng`, `cbmformat`); VICE's
   `c1541` found at `/Applications/VICE*/bin/c1541` (image features are disabled when it's missing).
-- State outside the repo: prefs (geometry, sash, checkbox defaults) in `~/.config/diskmasher/prefs.ini`; single-instance
+- **The menu bar says Diskmasher** (2026-12-09): `tkutil.set_app_name` renames Python.app's bundle in memory (CFBundleName
+  via the Objective-C runtime, ctypes) before Tk starts. **Diskmasher → Reset Window and Preferences** empties the prefs
+  and applies the defaults at once, without a question (a question box hangs on the window, which may be the lost
+  thing; Antti: windows lost on a display that's gone). Tested in `tests/test_reset_prefs.py`.
+- State outside the repo: prefs (geometry, sash, left-pane folder, drive unit, "Before you start" hidden) in `~/.config/diskmasher/prefs.ini`; single-instance
   PID file `~/.diskmasher.pid`. The left pane starts at `~`.
 
 ## Version
@@ -207,7 +211,9 @@ platform → files); `drive/` our drive code's sources.
   no data block, `c` checksum, `k` header checksum, `i` disk ID, `x` other), good in the text colour, bad in red
   (the window's `bad` tag; `_append` takes [(text, bad)] pieces); Salvage's row grows sector by sector
   (`on_sector`), Check health's comes per track (one `d64copy` each); the per-track detail lines are gone.
-  Next: the map on demand for an image with an error table (OPEN.md).
+  **On demand (2026-12-09):** the left pane's image window (`_open_image_view`) has Track map for a .d64 with
+  an error table (`salvage.image_map`: the map, "blank not read" when some weren't, and the per-file report);
+  greyed with a note without one. Tested in `tests/test_track_map.py`.
 - **Drive code only on a known ROM (`drive_rom_problem`, 2026-12-02, Antti):** before erase.s or salv.s is
   uploaded, the ROM bytes they jump into (`ROM_ENTRIES`: SYNC `$F556`, the job exit `$F969`) must match; they are
   the same in all six 1540/1541/1541-II/1570/1571 ROMs VICE ships. Anything else is refused, nothing run.

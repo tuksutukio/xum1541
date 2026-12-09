@@ -299,6 +299,11 @@ timings below the table; tool quirks live in `opencbm-tools.md`, drive incidents
   9), reset, gone in 1 s; once between tracks, reset, gone in 2 s; SALVFILES listed after a restart, no replug.
   The "Quitting…" status was too brief to see. While Check health's options dialog is open (modal), macOS greys
   the red button and ⌘Q does nothing.
+- **2026-12-09, no drive needed, the track map on demand and the app menu (faebccb, 02b836f, 2d80faf):** Track map
+  for `salvfiles_salvage-3.d64` (track 15 all red `s`; 4 whole, 1 partial, 2 lost), `salvtest_salvage-5.d64`, and
+  greyed with the note for `diskname_original.d64`; the window grows around its centre. The menu bar says
+  Diskmasher, About and Quit too; Reset Window and Preferences, quitting, restarting and "Don't show again" all
+  as expected (Antti: "this is fantastic").
 
 ## Hand tests waiting (changed, not yet seen on screen)
 

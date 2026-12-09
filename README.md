@@ -39,7 +39,8 @@ It is **not** a general-purpose file manager. The left pane does only what a dis
 
 ### Disk image operations *(requires VICE/c1541)*
 - **Create new image** — create a blank `.d64` image (35-track, 174848 bytes) in the current local directory; disk name and filename are kept in sync; d71/d81 greyed out pending implementation
-- **Browse image contents** — double-click a `.d64`/`.d71`/`.d81` in the left pane to view its directory listing via `c1541`
+- **Browse image contents** — double-click a `.d64`/`.d71`/`.d81` in the left pane to view its directory listing via `c1541`; for a `.d64` with an error table (a Salvage, or a read that kept its errors), **Track map** shows every sector's result and which files are whole, partial or lost
+- **Reset Window and Preferences** — in the Diskmasher menu: the window back to its first size and place (also when it's lost on a display that's gone), the left pane to the home folder, "Before you start" shown again
 - **Read IEC files to image** — read selected files from the connected drive into a selected local image file; pre-flight checks block count and image writability before any IEC activity starts *(see Work in progress below)*
 
 ### UI and workflow
