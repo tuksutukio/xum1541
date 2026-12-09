@@ -262,9 +262,19 @@ class FilesystemPane(ttk.Frame):
                 for piece, bad in view["map"]:
                     txt.insert(tk.END, piece, ("bad",) if bad else ())
                 # 81 characters of Menlo 10 need about 680 px (the progress windows' width)
+                # It grows around its centre, not from the top-left (Antti, 2026-12-09), and stays on screen.
                 w, h = dlg.winfo_width(), dlg.winfo_height()
                 if w < 720 or h < 600:
-                    dlg.geometry(f"{max(w, 720)}x{max(h, 600)}")
+                    nw, nh = max(w, 720), max(h, 600)
+                    # wm_geometry's +x+y, the same frame geometry() sets (winfo_rooty is the
+                    # content's top, below the title bar: the window crept down by that much)
+                    m = re.match(r"\d+x\d+\+(-?\d+)\+(-?\d+)", dlg.wm_geometry())
+                    gx, gy = (int(m.group(1)), int(m.group(2))) if m else (dlg.winfo_rootx(), dlg.winfo_rooty())
+                    x = gx + (w - nw) // 2
+                    y = gy + (h - nh) // 2
+                    x = max(0, min(x, dlg.winfo_screenwidth() - nw))
+                    y = max(0, min(y, dlg.winfo_screenheight() - nh))
+                    dlg.geometry(f"{nw}x{nh}+{x}+{y}")
                 map_btn.configure(text="Directory")
             else:
                 txt.configure(font=("Menlo", 11))
